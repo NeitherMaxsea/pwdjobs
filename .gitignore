@@ -1,0 +1,6 @@
+functions/.env
+functions/node_modules/
+data-frontend/node_modules/
+data-frontend/dist/
+firebase-debug.log
+.vscode/

@@ -1,0 +1,1186 @@
+.applicant-app {
+  min-height: 100vh;
+  display: grid;
+  grid-template-columns: 17.5rem minmax(0, 1fr);
+  background:
+    radial-gradient(circle at 14% 14%, rgba(66, 152, 102, 0.16), transparent 20%),
+      radial-gradient(circle at 84% 12%, rgba(243, 190, 121, 0.1), transparent 18%),
+      linear-gradient(180deg, #eef3ef 0%, #f7f8f5 100%);
+}
+
+.applicant-app--entering {
+  animation: applicant-dashboard-intro 0.7s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.applicant-welcome-toast {
+  position: fixed;
+  bottom: 2rem;
+  left: 1.5rem;
+  z-index: 135;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.85rem;
+  width: min(28rem, calc(100% - 1.5rem));
+  padding: 0.95rem 1rem;
+  border: 1px solid rgba(22, 163, 74, 0.16);
+  border-radius: 1rem;
+  background: #ffffff;
+  box-shadow: 0 10px 22px rgba(15, 23, 42, 0.1);
+}
+
+.applicant-welcome-toast__icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2.5rem;
+  height: 2.5rem;
+  border-radius: 999px;
+  background: linear-gradient(180deg, rgba(240, 253, 244, 0.96) 0%, rgba(220, 252, 231, 0.82) 100%);
+  color: #16a34a;
+  box-shadow: inset 0 0 0 1px rgba(74, 222, 128, 0.24);
+  flex: 0 0 2.5rem;
+}
+
+.applicant-welcome-toast__icon i {
+  font-size: 1.1rem;
+  line-height: 1;
+}
+
+.applicant-welcome-toast__copy {
+  display: grid;
+  gap: 0.12rem;
+  min-width: 0;
+}
+
+.applicant-welcome-toast__copy strong,
+.applicant-welcome-toast__copy span {
+  margin: 0;
+}
+
+.applicant-welcome-toast__copy strong {
+  color: #1f2937;
+  font-size: 0.92rem;
+  font-weight: 800;
+}
+
+.applicant-welcome-toast__copy span {
+  color: #64748b;
+  font-size: 0.78rem;
+  line-height: 1.45;
+}
+
+.applicant-welcome-toast__close {
+  width: 2rem;
+  height: 2rem;
+  border: 1px solid #e2e8f0;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.92);
+  color: #94a3b8;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 0.18s ease, border-color 0.18s ease, color 0.18s ease, transform 0.18s ease;
+}
+
+.applicant-welcome-toast__close:hover {
+  background: #f0fdf4;
+  border-color: #bbf7d0;
+  color: #16a34a;
+  transform: rotate(90deg);
+}
+
+.applicant-welcome-toast-enter-active,
+.applicant-welcome-toast-leave-active {
+  transition: opacity 0.16s ease, transform 0.18s ease;
+}
+
+.applicant-welcome-toast-enter-from,
+.applicant-welcome-toast-leave-to {
+  opacity: 0;
+  transform: translateY(6px);
+}
+
+.applicant-ban-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  display: grid;
+  place-items: center;
+  padding: 1.25rem;
+  background: rgba(11, 15, 12, 0.62);
+  backdrop-filter: blur(6px);
+}
+
+.applicant-ban-overlay__card {
+  width: min(32rem, 100%);
+  padding: 1.7rem 1.4rem 1.4rem;
+  border: 1px solid rgba(248, 113, 113, 0.24);
+  border-radius: 1.5rem;
+  background: linear-gradient(180deg, rgba(255, 251, 251, 0.99), rgba(255, 245, 245, 0.99));
+  box-shadow: 0 26px 60px rgba(15, 23, 42, 0.24);
+  text-align: center;
+}
+
+.applicant-ban-overlay__icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 4.1rem;
+  height: 4.1rem;
+  border-radius: 999px;
+  background: rgba(220, 38, 38, 0.1);
+  color: #dc2626;
+}
+
+.applicant-ban-overlay__icon i {
+  font-size: 2rem;
+  line-height: 1;
+}
+
+.applicant-ban-overlay__eyebrow,
+.applicant-ban-overlay__copy,
+.applicant-ban-overlay__card h2 {
+  margin: 0;
+}
+
+.applicant-ban-overlay__eyebrow {
+  margin-top: 0.9rem;
+  color: #b91c1c;
+  font-size: 0.76rem;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.applicant-ban-overlay__card h2 {
+  margin-top: 0.45rem;
+  color: #1f2937;
+  font-size: clamp(1.5rem, 2vw, 1.95rem);
+  line-height: 1.14;
+}
+
+.applicant-ban-overlay__copy {
+  margin-top: 0.8rem;
+  color: #5f6b65;
+  font-size: 0.92rem;
+  line-height: 1.65;
+}
+
+.applicant-ban-overlay__action {
+  width: 100%;
+  min-height: 3.2rem;
+  margin-top: 1rem;
+  border: 0;
+  border-radius: 0;
+  background: linear-gradient(135deg, #dc2626 0%, #991b1b 100%);
+  color: #fff;
+  font-size: 0.95rem;
+  font-weight: 800;
+  cursor: pointer;
+  box-shadow: 0 18px 34px rgba(153, 27, 27, 0.22);
+  transition:
+    transform 0.18s ease,
+    box-shadow 0.18s ease,
+    filter 0.18s ease;
+}
+
+.applicant-ban-overlay__action:hover {
+  transform: translateY(2px) scale(0.995);
+  filter: saturate(0.96);
+  box-shadow:
+    inset 0 3px 8px rgba(0, 0, 0, 0.18),
+    0 10px 18px rgba(153, 27, 27, 0.18);
+}
+
+.applicant-ban-overlay__action:active {
+  transform: translateY(3px) scale(0.992);
+  box-shadow:
+    inset 0 4px 10px rgba(0, 0, 0, 0.22),
+    0 7px 14px rgba(153, 27, 27, 0.16);
+}
+
+.applicant-ban-overlay-enter-active,
+.applicant-ban-overlay-leave-active {
+  transition: opacity 0.22s ease;
+}
+
+.applicant-ban-overlay-enter-from,
+.applicant-ban-overlay-leave-to {
+  opacity: 0;
+}
+
+.applicant-logout-confirm {
+  position: fixed;
+  inset: 0;
+  z-index: 125;
+  display: grid;
+  place-items: center;
+  padding: 1rem;
+  background: rgba(13, 20, 17, 0.08);
+  backdrop-filter: blur(3px);
+}
+
+.applicant-logout-confirm__card {
+  position: relative;
+  width: min(21rem, 100%);
+  padding: 1rem 1rem 0.9rem;
+  border: 1px solid rgba(244, 173, 35, 0.18);
+  border-top: 2px solid #f59e0b;
+  border-radius: 1rem;
+  background: #ffffff;
+  box-shadow: 0 14px 28px rgba(18, 31, 23, 0.1);
+  text-align: center;
+}
+
+.applicant-logout-confirm__close {
+  position: absolute;
+  top: 0.75rem;
+  right: 0.75rem;
+  width: 1.85rem;
+  height: 1.85rem;
+  border: 1px solid rgba(223, 231, 226, 0.95);
+  border-radius: 999px;
+  background: #ffffff;
+  color: #9aa7a1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: color 0.2s ease, border-color 0.2s ease, transform 0.2s ease;
+}
+
+.applicant-logout-confirm__close:hover {
+  color: #f59e0b;
+  border-color: rgba(245, 158, 11, 0.35);
+  transform: rotate(90deg);
+}
+
+.applicant-logout-confirm__icon {
+  width: 2.9rem;
+  height: 2.9rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  background: linear-gradient(180deg, rgba(255, 249, 232, 0.98) 0%, rgba(255, 241, 204, 0.98) 100%);
+  color: #f59e0b;
+  box-shadow: inset 0 0 0 1px rgba(245, 158, 11, 0.2);
+  font-size: 1rem;
+}
+
+.applicant-logout-confirm__card h2,
+.applicant-logout-confirm__card p {
+  margin: 0;
+}
+
+.applicant-logout-confirm__card h2 {
+  margin-top: 0.65rem;
+  color: #1f2d3d;
+  font-size: 0.95rem;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+}
+
+.applicant-logout-confirm__card p {
+  margin-top: 0.32rem;
+  color: #6c7b8f;
+  font-size: 0.76rem;
+  line-height: 1.5;
+  max-width: 16rem;
+  margin-inline: auto;
+}
+
+.applicant-logout-confirm__actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.6rem;
+  margin-top: 0.85rem;
+}
+
+.applicant-logout-confirm__button {
+  min-height: 2.55rem;
+  border-radius: 0.8rem;
+  font-size: 0.85rem;
+  font-weight: 800;
+  letter-spacing: 0.01em;
+  cursor: pointer;
+  transition: transform 0.2s ease, box-shadow 0.2s ease, background-color 0.2s ease;
+}
+
+.applicant-logout-confirm__button--ghost {
+  border: 1px solid rgba(210, 220, 228, 0.95);
+  background: #fbfcfd;
+  color: #435266;
+}
+
+.applicant-logout-confirm__button--primary {
+  border: 0;
+  background: linear-gradient(135deg, #f59e0b 0%, #f7aa14 100%);
+  color: #ffffff;
+  box-shadow: 0 8px 18px rgba(245, 158, 11, 0.2);
+}
+
+.applicant-logout-confirm__button:hover {
+  transform: translateY(1px);
+}
+
+.applicant-logout-confirm-enter-active,
+.applicant-logout-confirm-leave-active {
+  transition: opacity 0.22s ease;
+}
+
+.applicant-logout-confirm-enter-from,
+.applicant-logout-confirm-leave-to {
+  opacity: 0;
+}
+
+.applicant-page-enter-active,
+.applicant-page-leave-active {
+  transition: opacity 0.2s ease;
+}
+
+.applicant-page-enter-from,
+.applicant-page-leave-to {
+  opacity: 0;
+}
+
+.applicant-main {
+  padding: 0 0 1.8rem;
+}
+
+.applicant-grid {
+  display: grid;
+  gap: 1rem;
+  padding-top: 1.2rem;
+  padding-inline: 1rem;
+}
+
+@keyframes applicant-dashboard-intro {
+  from {
+    opacity: 0;
+  }
+
+  to {
+    opacity: 1;
+  }
+}
+
+.applicant-banner,
+.applicant-panel,
+.applicant-stat-card,
+.applicant-placeholder__card {
+  border: 1px solid rgba(215, 224, 219, 0.95);
+  border-radius: 1.3rem;
+  background: rgba(255, 255, 255, 0.96);
+  box-shadow: 0 18px 36px rgba(23, 35, 29, 0.08);
+}
+
+.applicant-banner {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: center;
+  gap: 1rem;
+  padding: 1.45rem 1.65rem;
+  background:
+    radial-gradient(circle at 80% 25%, rgba(255, 255, 255, 0.08), transparent 22%),
+    linear-gradient(135deg, #2d2c41 0%, #34324a 100%);
+  color: #ffffff;
+}
+
+.applicant-banner__eyebrow,
+.applicant-banner h2,
+.applicant-banner p {
+  margin: 0;
+}
+
+.applicant-banner__eyebrow {
+  color: rgba(255, 255, 255, 0.74);
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.applicant-banner h2 {
+  margin-top: 0.4rem;
+  font-size: clamp(1.65rem, 2.2vw, 2rem);
+}
+
+.applicant-banner p {
+  margin-top: 0.45rem;
+  max-width: 30rem;
+  color: rgba(255, 255, 255, 0.7);
+  font-size: 0.86rem;
+  line-height: 1.65;
+}
+
+.applicant-banner button {
+  margin-top: 1rem;
+  min-height: 2.15rem;
+  padding: 0 1rem;
+  border: 0;
+  border-radius: 0.7rem;
+  background: #ffffff;
+  color: #2d2c41;
+  font-size: 0.74rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.applicant-overview-grid,
+.applicant-highlight-grid,
+.applicant-lower-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1rem;
+}
+
+.applicant-panel {
+  padding: 1.2rem;
+}
+
+.applicant-panel--full {
+  width: 100%;
+}
+
+.applicant-panel__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-bottom: 1rem;
+}
+
+.applicant-panel__head h3,
+.applicant-panel__head span {
+  margin: 0;
+}
+
+.applicant-panel__head h3 {
+  color: #325747;
+  font-size: 0.94rem;
+  font-weight: 800;
+}
+
+.applicant-panel__head span {
+  color: #6d7d75;
+  font-size: 0.74rem;
+  font-weight: 700;
+}
+
+.applicant-profile-card {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 0.95rem;
+  align-items: start;
+  padding: 1rem;
+  border-radius: 1rem;
+  background: #fbfcfa;
+}
+
+.applicant-activity-list,
+.applicant-notification-list {
+  display: grid;
+  gap: 0.85rem;
+}
+
+.applicant-activity-card,
+.applicant-notification-card {
+  display: grid;
+  gap: 0.6rem;
+  padding: 0.95rem 1rem;
+  border-radius: 1rem;
+  background: #fbfcfa;
+  border: 1px solid rgba(231, 237, 232, 0.95);
+}
+
+.applicant-activity-card {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+}
+
+.applicant-activity-card__role,
+.applicant-activity-card__company,
+.applicant-activity-card__status,
+.applicant-activity-card__time,
+.applicant-notification-card__title,
+.applicant-notification-card__copy {
+  margin: 0;
+}
+
+.applicant-activity-card__role,
+.applicant-notification-card__title {
+  color: #23322b;
+  font-size: 0.88rem;
+  font-weight: 700;
+}
+
+.applicant-activity-card__company,
+.applicant-notification-card__copy {
+  margin-top: 0.2rem;
+  color: #6f7f76;
+  font-size: 0.76rem;
+  line-height: 1.5;
+}
+
+.applicant-activity-card__meta {
+  display: grid;
+  justify-items: end;
+  gap: 0.24rem;
+}
+
+.applicant-activity-card__status {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 1.75rem;
+  padding: 0 0.72rem;
+  border-radius: 999px;
+  background: rgba(214, 245, 225, 0.98);
+  color: #15613a;
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+
+.applicant-activity-card__time {
+  color: #7b8883;
+  font-size: 0.7rem;
+  font-weight: 600;
+}
+
+.applicant-notification-card {
+  grid-template-columns: auto 1fr;
+  align-items: start;
+}
+
+.applicant-notification-card__icon {
+  width: 2.3rem;
+  height: 2.3rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 0.85rem;
+  background: rgba(223, 244, 229, 0.95);
+  color: #197145;
+  font-size: 0.9rem;
+}
+
+.applicant-notification-card--success .applicant-notification-card__icon {
+  background: rgba(219, 244, 225, 0.95);
+}
+
+.applicant-notification-card--accent .applicant-notification-card__icon {
+  background: rgba(234, 245, 214, 0.95);
+  color: #4f7a1f;
+}
+
+.applicant-profile-card__avatar,
+.applicant-beneficiary-card__avatar {
+  width: 3.1rem;
+  height: 3.1rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 999px;
+  background: linear-gradient(135deg, #eceff3 0%, #ffffff 100%);
+  border: 1px solid #dfe5ea;
+  color: #24302d;
+  font-size: 1.1rem;
+  font-weight: 800;
+}
+
+.applicant-profile-card__details,
+.applicant-beneficiary-card__details {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.85rem;
+}
+
+.applicant-profile-card__details span,
+.applicant-beneficiary-card__details span,
+.applicant-profile-address span {
+  display: block;
+  color: #7b8883;
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+
+.applicant-profile-card__details strong,
+.applicant-beneficiary-card__details strong,
+.applicant-profile-address strong {
+  display: block;
+  margin-top: 0.25rem;
+  color: #23322b;
+  font-size: 0.84rem;
+  font-weight: 700;
+  line-height: 1.45;
+}
+
+.applicant-profile-address {
+  margin-top: 0.75rem;
+  padding: 0.95rem 1rem;
+  border-top: 1px solid #ecf1ed;
+}
+
+.applicant-hero {
+  display: grid;
+  grid-template-columns: minmax(0, 1.55fr) minmax(18rem, 0.85fr);
+  gap: 1rem;
+}
+
+.applicant-banner--welcome {
+  min-height: 100%;
+  background:
+    radial-gradient(circle at top right, rgba(255, 255, 255, 0.12), transparent 26%),
+    linear-gradient(135deg, #173b2e 0%, #215742 48%, #2c6751 100%);
+}
+
+.applicant-banner__meta {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.8rem;
+  margin-top: 1rem;
+}
+
+.applicant-info-chip {
+  padding: 0.95rem 1rem;
+  border: 1px solid rgba(231, 244, 237, 0.14);
+  border-radius: 1rem;
+  background: rgba(255, 255, 255, 0.09);
+}
+
+.applicant-info-chip span,
+.applicant-info-chip strong {
+  display: block;
+  margin: 0;
+}
+
+.applicant-info-chip span {
+  color: rgba(234, 245, 240, 0.72);
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+
+.applicant-info-chip strong {
+  margin-top: 0.28rem;
+  color: #ffffff;
+  font-size: 0.95rem;
+  font-weight: 800;
+  line-height: 1.45;
+}
+
+.applicant-panel--profile {
+  display: grid;
+  gap: 1rem;
+}
+
+.applicant-panel__head--stack {
+  align-items: start;
+}
+
+.applicant-profile-progress {
+  display: grid;
+  gap: 0.8rem;
+  padding: 1rem;
+  border-radius: 1rem;
+  background: linear-gradient(180deg, #f8fbf8 0%, #f1f6f2 100%);
+  border: 1px solid rgba(216, 227, 220, 0.95);
+}
+
+.applicant-profile-progress__top {
+  display: flex;
+  align-items: end;
+  justify-content: space-between;
+  gap: 0.8rem;
+}
+
+.applicant-profile-progress__top strong,
+.applicant-profile-progress__top span,
+.applicant-profile-progress p {
+  margin: 0;
+}
+
+.applicant-profile-progress__top strong {
+  color: #173b2e;
+  font-size: 1.5rem;
+  font-weight: 800;
+}
+
+.applicant-profile-progress__top span {
+  color: #65756d;
+  font-size: 0.8rem;
+  font-weight: 700;
+}
+
+.applicant-profile-progress p {
+  color: #607067;
+  font-size: 0.8rem;
+  line-height: 1.55;
+}
+
+.applicant-progress {
+  position: relative;
+  overflow: hidden;
+  width: 100%;
+  height: 0.8rem;
+  border-radius: 999px;
+  background: #e6eeea;
+}
+
+.applicant-progress__bar {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, #1d7a4f 0%, #30a46c 100%);
+}
+
+.applicant-accessibility-card,
+.applicant-accessibility-list {
+  display: grid;
+  gap: 0.75rem;
+}
+
+.applicant-accessibility-card__row,
+.applicant-accessibility-list__item {
+  padding: 0.9rem 1rem;
+  border: 1px solid rgba(225, 232, 227, 0.95);
+  border-radius: 1rem;
+  background: #fbfcfa;
+}
+
+.applicant-accessibility-card__row span,
+.applicant-accessibility-card__row strong,
+.applicant-accessibility-list__item span,
+.applicant-accessibility-list__item strong {
+  display: block;
+}
+
+.applicant-accessibility-card__row span,
+.applicant-accessibility-list__item span {
+  color: #78857f;
+  font-size: 0.74rem;
+  font-weight: 700;
+}
+
+.applicant-accessibility-card__row strong,
+.applicant-accessibility-list__item strong {
+  margin-top: 0.3rem;
+  color: #22322b;
+  font-size: 0.86rem;
+  font-weight: 800;
+  line-height: 1.55;
+}
+
+.applicant-stats-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 1rem;
+}
+
+.applicant-stat-card--summary {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-items: center;
+  gap: 0.95rem;
+  padding: 1.1rem 1.05rem;
+}
+
+.applicant-stat-card__icon {
+  width: 3rem;
+  height: 3rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 1rem;
+  font-size: 1.2rem;
+}
+
+.applicant-stat-card--navy .applicant-stat-card__icon {
+  background: rgba(219, 232, 255, 0.95);
+  color: #2358b8;
+}
+
+.applicant-stat-card--amber .applicant-stat-card__icon {
+  background: rgba(255, 243, 218, 0.96);
+  color: #b7791f;
+}
+
+.applicant-stat-card--green .applicant-stat-card__icon {
+  background: rgba(219, 244, 225, 0.96);
+  color: #1e8a52;
+}
+
+.applicant-stat-card--slate .applicant-stat-card__icon {
+  background: rgba(232, 237, 241, 0.98);
+  color: #4e6575;
+}
+
+.applicant-stat-card--summary span,
+.applicant-stat-card--summary strong {
+  display: block;
+  margin: 0;
+}
+
+.applicant-stat-card--summary span {
+  color: #71817a;
+  font-size: 0.75rem;
+  font-weight: 700;
+}
+
+.applicant-stat-card--summary strong {
+  margin-top: 0.25rem;
+  color: #24312b;
+  font-size: 1.2rem;
+  font-weight: 800;
+}
+
+.applicant-content-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) minmax(18rem, 0.8fr);
+  gap: 1rem;
+}
+
+.applicant-panel--recommendations {
+  display: grid;
+  gap: 1rem;
+}
+
+.applicant-recommendation-list,
+.applicant-interview-list,
+.applicant-message-list {
+  display: grid;
+  gap: 0.9rem;
+}
+
+.applicant-recommendation-card,
+.applicant-interview-card,
+.applicant-message-card {
+  padding: 1rem 1.05rem;
+  border: 1px solid rgba(228, 235, 230, 0.95);
+  border-radius: 1rem;
+  background: #fbfcfa;
+}
+
+.applicant-recommendation-card__top {
+  display: flex;
+  align-items: start;
+  justify-content: space-between;
+  gap: 0.9rem;
+}
+
+.applicant-recommendation-card__top h4,
+.applicant-recommendation-card__top p,
+.applicant-recommendation-card__copy,
+.applicant-interview-card h4,
+.applicant-interview-card p,
+.applicant-interview-card span,
+.applicant-message-card h4,
+.applicant-message-card p,
+.applicant-message-card span {
+  margin: 0;
+}
+
+.applicant-recommendation-card__top h4,
+.applicant-interview-card h4,
+.applicant-message-card h4 {
+  color: #22322b;
+  font-size: 0.95rem;
+  font-weight: 800;
+}
+
+.applicant-recommendation-card__top p,
+.applicant-interview-card p,
+.applicant-message-card p {
+  margin-top: 0.18rem;
+  color: #6e7d76;
+  font-size: 0.78rem;
+  line-height: 1.5;
+}
+
+.applicant-recommendation-card__copy {
+  margin-top: 0.7rem;
+  color: #52615a;
+  font-size: 0.8rem;
+  line-height: 1.6;
+}
+
+.applicant-match-badge,
+.applicant-status-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 2rem;
+  padding: 0 0.85rem;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 800;
+  white-space: nowrap;
+}
+
+.applicant-match-badge--high,
+.applicant-status-pill--success {
+  background: rgba(218, 244, 225, 0.96);
+  color: #15613a;
+}
+
+.applicant-match-badge--good,
+.applicant-status-pill--pending {
+  background: rgba(255, 244, 221, 0.98);
+  color: #a16207;
+}
+
+.applicant-side-stack {
+  display: grid;
+  gap: 1rem;
+}
+
+.applicant-actions-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.8rem;
+}
+
+.applicant-action-button {
+  min-height: 3.25rem;
+  padding: 0.85rem 0.95rem;
+  border-radius: 1rem;
+  border: 1px solid rgba(216, 225, 219, 0.95);
+  background: #f9fbf9;
+  color: #22322b;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.55rem;
+  font-size: 0.82rem;
+  font-weight: 800;
+  cursor: pointer;
+  transition: background-color 0.18s ease, border-color 0.18s ease, color 0.18s ease;
+}
+
+.applicant-action-button--primary {
+  background: #1c724a;
+  border-color: #1c724a;
+  color: #ffffff;
+}
+
+.applicant-action-button--secondary {
+  background: #eef5ff;
+  border-color: #d7e5fb;
+  color: #2854a5;
+}
+
+.applicant-action-button:hover {
+  background: #f3f7f4;
+}
+
+.applicant-action-button--primary:hover {
+  background: #155d3b;
+}
+
+.applicant-action-button--secondary:hover {
+  background: #e6f0ff;
+}
+
+.applicant-interview-card {
+  display: flex;
+  align-items: start;
+  justify-content: space-between;
+  gap: 0.85rem;
+}
+
+.applicant-interview-card span {
+  display: block;
+  margin-top: 0.45rem;
+  color: #7a8882;
+  font-size: 0.74rem;
+  font-weight: 700;
+}
+
+.applicant-message-card {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: start;
+  gap: 0.85rem;
+}
+
+.applicant-message-card__badge {
+  width: 2.6rem;
+  height: 2.6rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 0.9rem;
+  background: rgba(229, 241, 234, 0.96);
+  color: #196842;
+  font-size: 1rem;
+}
+
+.applicant-message-card span {
+  color: #839088;
+  font-size: 0.7rem;
+  font-weight: 700;
+}
+
+.applicant-skill-grid {
+  display: grid;
+  gap: 1rem;
+}
+
+.applicant-skill-block {
+  padding: 1rem;
+  border: 1px solid rgba(227, 233, 229, 0.95);
+  border-radius: 1rem;
+  background: #fbfcfa;
+}
+
+.applicant-skill-block__label {
+  margin: 0 0 0.8rem;
+  color: #2b3b34;
+  font-size: 0.84rem;
+  font-weight: 800;
+}
+
+.applicant-tag-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.65rem;
+}
+
+.applicant-tag {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2rem;
+  padding: 0.35rem 0.8rem;
+  border-radius: 999px;
+  font-size: 0.74rem;
+  font-weight: 700;
+}
+
+.applicant-tag--strength {
+  background: rgba(219, 244, 225, 0.96);
+  color: #17653e;
+}
+
+.applicant-tag--missing {
+  background: rgba(255, 240, 226, 0.96);
+  color: #b45309;
+}
+
+.applicant-beneficiary-list {
+  display: grid;
+  gap: 0.85rem;
+}
+
+.applicant-beneficiary-card {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 0.85rem;
+  align-items: center;
+  padding: 0.95rem 1rem;
+  border-radius: 1rem;
+  background: #fbfcfa;
+}
+
+.applicant-placeholder {
+  display: grid;
+}
+
+.applicant-placeholder__card {
+  display: grid;
+  place-items: center;
+  gap: 0.7rem;
+  min-height: 22rem;
+  padding: 2rem;
+  text-align: center;
+}
+
+.applicant-placeholder__card i {
+  color: #1b8a54;
+  font-size: 2rem;
+}
+
+.applicant-placeholder__card h2,
+.applicant-placeholder__card p {
+  margin: 0;
+}
+
+.applicant-placeholder__card p {
+  max-width: 32rem;
+  color: #62706a;
+  line-height: 1.7;
+}
+
+@media (max-width: 1200px) {
+  .applicant-hero,
+  .applicant-content-grid,
+  .applicant-stats-grid,
+  .applicant-profile-card__details,
+  .applicant-beneficiary-card__details,
+  .applicant-details {
+    grid-template-columns: 1fr;
+  }
+
+  .applicant-banner__meta {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 1080px) {
+  .applicant-app {
+    grid-template-columns: 1fr;
+  }
+
+  .applicant-overview-grid,
+  .applicant-highlight-grid,
+  .applicant-lower-grid,
+  .applicant-stats-grid,
+  .applicant-actions-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 720px) {
+  .applicant-welcome-toast {
+    bottom: 1rem;
+    left: 1rem;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    text-align: left;
+  }
+
+  .applicant-main {
+    padding: 0 0 1rem;
+  }
+
+  .applicant-grid {
+    padding-top: 1rem;
+    padding-inline: 0.85rem;
+  }
+
+  .applicant-recommendation-card__top,
+  .applicant-interview-card,
+  .applicant-message-card {
+    grid-template-columns: 1fr;
+    display: grid;
+  }
+
+  .applicant-message-card span {
+    margin-top: 0.15rem;
+  }
+
+  .applicant-logout-confirm__actions {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .applicant-app--entering,
+  .applicant-welcome-toast-enter-active,
+  .applicant-welcome-toast-leave-active,
+  .applicant-page-enter-active,
+  .applicant-page-leave-active {
+    animation: none;
+    transition: none;
+  }
+}
