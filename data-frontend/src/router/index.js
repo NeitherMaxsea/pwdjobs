@@ -1,8 +1,10 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import {
   clearAuthSession,
+  doesStoredSessionMatchFirebaseUser,
   getAccountApprovalStatus,
   getEmployerDashboardRoute,
+  getStoredAuthToken,
   getStoredAuthUser,
   normalizeEmployerOrganizationType,
 } from '@/lib/auth'
@@ -142,6 +144,15 @@ const matchesRequiredRole = (user, requiredRole) => {
   return userRole === String(requiredRole || '').trim().toLowerCase()
 }
 
+const getDashboardRouteForUser = (user) => {
+  const userRole = String(user?.role || '').trim().toLowerCase()
+
+  if (userRole === 'applicant') return '/applicant'
+  if (userRole === 'employer') return getEmployerDashboardRoute(user)
+  if (userRole === 'admin' || userRole === 'system_admin') return '/admin'
+  return '/login'
+}
+
 router.beforeEach(async (to) => {
   const isMobileViewport = typeof window !== 'undefined' && window.innerWidth <= 768
 
@@ -157,16 +168,22 @@ router.beforeEach(async (to) => {
 
   if (!to.meta.requiresAuth) return true
 
-  const token = localStorage.getItem('authToken')
+  const token = getStoredAuthToken()
   const user = getStoredAuthUser()
 
   if (!token || !user) {
+    clearAuthSession()
+    return '/login'
+  }
+
+  const isMatchingFirebaseSession = await doesStoredSessionMatchFirebaseUser(user)
+  if (!isMatchingFirebaseSession) {
+    clearAuthSession()
     return '/login'
   }
 
   if (to.meta.role && !matchesRequiredRole(user, to.meta.role)) {
-    clearAuthSession()
-    return '/login'
+    return getDashboardRouteForUser(user)
   }
 
   if (to.meta.role === 'employer' && to.meta.employerType) {
@@ -175,8 +192,7 @@ router.beforeEach(async (to) => {
     )
 
     if (!storedEmployerType) {
-      clearAuthSession()
-      return '/login'
+      return getDashboardRouteForUser(user)
     }
 
     if (storedEmployerType !== to.meta.employerType) {

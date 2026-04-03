@@ -2,7 +2,7 @@
 import '@fontsource/inter/500.css'
 import '@fontsource/inter/600.css'
 
-defineEmits(['toggle-profile', 'logout', 'toggle-notifications', 'open-notification'])
+defineEmits(['toggle-profile', 'logout', 'toggle-notifications', 'open-notification', 'open-setting'])
 
 const props = defineProps({
   title: {
@@ -37,6 +37,10 @@ const props = defineProps({
     type: Boolean,
     default: false,
   },
+  settingsItems: {
+    type: Array,
+    default: () => [],
+  },
   notifications: {
     type: Array,
     default: () => [],
@@ -67,25 +71,40 @@ const formatNotificationTime = (value) => {
     minute: '2-digit',
   })
 }
+
+const showBreadcrumbParent = () =>
+  props.breadcrumbParent
+  && props.breadcrumbCurrent
+  && props.breadcrumbParent !== props.breadcrumbCurrent
+  && props.breadcrumbParent !== 'Dashboard'
 </script>
 
 <template>
   <header class="admin-navbar">
-    <div class="admin-navbar__copy">
+    <div class="admin-navbar__left">
       <div class="admin-navbar__breadcrumb" aria-label="Breadcrumb">
-        <span class="admin-navbar__breadcrumb-icon">
-          <i class="bi bi-layout-sidebar-inset" aria-hidden="true" />
+        <span class="admin-navbar__breadcrumb-home">
+          <i class="bi bi-house-door" aria-hidden="true" />
         </span>
-        <span class="admin-navbar__breadcrumb-item">{{ breadcrumbParent }}</span>
         <i class="bi bi-chevron-right admin-navbar__breadcrumb-separator" aria-hidden="true" />
-        <span class="admin-navbar__breadcrumb-current">{{ breadcrumbCurrent }}</span>
+        <Transition name="admin-navbar-breadcrumb" mode="out-in">
+          <span :key="`${breadcrumbParent}-${breadcrumbCurrent}`" class="admin-navbar__breadcrumb-trail">
+            <template v-if="showBreadcrumbParent()">
+              <span class="admin-navbar__breadcrumb-parent">
+                {{ breadcrumbParent }}
+              </span>
+              <i class="bi bi-chevron-right admin-navbar__breadcrumb-separator" aria-hidden="true" />
+            </template>
+            <span class="admin-navbar__breadcrumb-current">{{ breadcrumbCurrent }}</span>
+          </span>
+        </Transition>
       </div>
     </div>
 
     <div class="admin-navbar__actions">
       <div class="admin-navbar__notification-wrap">
         <button
-          class="admin-navbar__icon admin-navbar__icon--notification"
+          class="admin-navbar__tool admin-navbar__tool--notification"
           type="button"
           aria-label="Notifications"
           :aria-expanded="notificationMenuOpen ? 'true' : 'false'"
@@ -141,10 +160,6 @@ const formatNotificationTime = (value) => {
         </div>
       </div>
 
-      <button class="admin-navbar__icon" type="button" aria-label="Messages">
-        <i class="bi bi-chat-left-text" aria-hidden="true" />
-      </button>
-
       <div class="admin-user-menu admin-navbar__profile-wrap">
         <button
           class="admin-navbar__profile"
@@ -158,6 +173,17 @@ const formatNotificationTime = (value) => {
         </button>
 
         <div v-if="profileMenuOpen" class="admin-navbar__dropdown" role="menu" aria-label="Profile menu">
+          <button
+            v-for="item in settingsItems"
+            :key="item.label"
+            class="admin-navbar__dropdown-item"
+            type="button"
+            role="menuitem"
+            @click="$emit('open-setting', item.label)"
+          >
+            <i :class="item.icon" aria-hidden="true" />
+            <span>{{ item.label }}</span>
+          </button>
           <button class="admin-navbar__dropdown-item" type="button" role="menuitem" @click="$emit('logout')">
             <i class="bi bi-box-arrow-right" aria-hidden="true" />
             <span>Log out</span>
@@ -174,41 +200,44 @@ const formatNotificationTime = (value) => {
   align-items: center;
   justify-content: space-between;
   gap: 1rem;
-  padding: 0.95rem 0;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  box-shadow: none;
-  backdrop-filter: blur(12px);
+  min-height: 3.4rem;
+  padding: 0.55rem 0.1rem 0.9rem;
+  border-bottom: 1px solid rgba(223, 227, 234, 0.92);
+  background: #ffffff;
   font-family: "Inter", "Segoe UI", sans-serif;
   position: relative;
   z-index: 20;
 }
 
-.admin-navbar__copy {
+.admin-navbar__left {
   min-width: 0;
+  flex: 1;
 }
 
 .admin-navbar__breadcrumb {
   display: inline-flex;
   align-items: center;
-  gap: 0.5rem;
-  margin-bottom: 0.45rem;
+  gap: 0.48rem;
   color: #8a93a5;
-  font-size: 0.72rem;
+  font-size: 0.78rem;
   font-weight: 600;
 }
 
-.admin-navbar__breadcrumb-icon {
-  width: 1.25rem;
-  height: 1.25rem;
-  display: grid;
-  place-items: center;
-  color: #677188;
+.admin-navbar__breadcrumb-trail {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.48rem;
+  min-width: 0;
 }
 
-.admin-navbar__breadcrumb-item {
-  color: #8a93a5;
+.admin-navbar__breadcrumb-home {
+  width: 1.45rem;
+  height: 1.45rem;
+  display: grid;
+  place-items: center;
+  border-radius: 0.45rem;
+  color: #6b7280;
+  background: transparent;
 }
 
 .admin-navbar__breadcrumb-separator {
@@ -217,15 +246,38 @@ const formatNotificationTime = (value) => {
 }
 
 .admin-navbar__breadcrumb-current {
-  color: #344055;
+  color: #1f2937;
   font-weight: 700;
+}
+
+.admin-navbar__breadcrumb-parent {
+  color: #6f7a8d;
+  font-weight: 600;
+}
+
+.admin-navbar-breadcrumb-enter-active,
+.admin-navbar-breadcrumb-leave-active {
+  transition:
+    opacity 0.22s ease,
+    transform 0.22s ease;
+}
+
+.admin-navbar-breadcrumb-enter-from,
+.admin-navbar-breadcrumb-leave-to {
+  opacity: 0;
+  transform: translateY(4px);
 }
 
 .admin-navbar__actions {
   display: flex;
   align-items: center;
   justify-content: flex-end;
-  gap: 0.7rem;
+  gap: 0.45rem;
+  padding: 0.24rem 0.28rem 0.24rem 0.55rem;
+  border: 1px solid rgba(223, 227, 234, 0.9);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.96);
+  box-shadow: 0 8px 18px rgba(15, 23, 42, 0.04);
 }
 
 .admin-navbar__profile-wrap {
@@ -238,15 +290,15 @@ const formatNotificationTime = (value) => {
   z-index: 25;
 }
 
-.admin-navbar__icon {
-  width: 2.75rem;
-  height: 2.75rem;
+.admin-navbar__tool {
+  width: 2.1rem;
+  height: 2.1rem;
   border: 0;
-  border-radius: 0;
+  border-radius: 999px;
   display: grid;
   place-items: center;
-  background: rgba(240, 244, 251, 0.9);
-  color: #4d5a72;
+  background: transparent;
+  color: #64748b;
   cursor: pointer;
   transition:
     transform 0.22s ease,
@@ -255,23 +307,27 @@ const formatNotificationTime = (value) => {
     color 0.22s ease;
 }
 
-.admin-navbar__icon:hover {
-  transform: translateY(-1px);
-  background: rgba(221, 228, 241, 0.96);
-  color: #2f3b51;
-  box-shadow: 0 10px 20px rgba(113, 124, 144, 0.14);
+.admin-navbar__tool:hover {
+  color: #1f2937;
+  background: rgba(240, 247, 243, 0.95);
+  box-shadow: inset 0 0 0 1px rgba(128, 177, 149, 0.18);
 }
 
-.admin-navbar__icon--notification {
+.admin-navbar__tool--notification {
   position: relative;
+}
+
+.admin-navbar__tool i {
+  font-size: 0.95rem;
+  line-height: 1;
 }
 
 .admin-navbar__icon-badge {
   position: absolute;
-  top: -0.2rem;
-  right: -0.18rem;
-  min-width: 1.2rem;
-  height: 1.2rem;
+  top: -0.08rem;
+  right: -0.08rem;
+  min-width: 1rem;
+  height: 1rem;
   padding: 0 0.28rem;
   border-radius: 999px;
   display: inline-flex;
@@ -279,9 +335,9 @@ const formatNotificationTime = (value) => {
   justify-content: center;
   background: #d95b5b;
   color: #fff;
-  font-size: 0.65rem;
+  font-size: 0.58rem;
   font-weight: 700;
-  box-shadow: 0 10px 18px rgba(217, 91, 91, 0.28);
+  box-shadow: 0 8px 14px rgba(217, 91, 91, 0.22);
 }
 
 .admin-navbar__profile {
@@ -289,26 +345,37 @@ const formatNotificationTime = (value) => {
   align-items: center;
   gap: 0.75rem;
   min-width: 0;
-  margin-left: 0.2rem;
-  padding: 0.35rem 0.4rem 0.35rem 0.45rem;
+  margin-left: 0.08rem;
+  padding: 0.08rem;
   border: 0;
-  border-radius: 0;
+  border-radius: 999px;
   background: transparent;
   cursor: pointer;
+  transition: background-color 0.22s ease;
+}
+
+.admin-navbar__profile:hover {
+  background: rgba(240, 247, 243, 0.95);
 }
 
 .admin-navbar__avatar {
-  width: 2.5rem;
-  height: 2.5rem;
-  border-radius: 0;
-  display: grid;
-  place-items: center;
+  width: 2.2rem;
+  height: 2.2rem;
+  min-width: 2.2rem;
+  min-height: 2.2rem;
+  aspect-ratio: 1 / 1;
+  border-radius: 0.9rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   flex-shrink: 0;
+  overflow: hidden;
   background: linear-gradient(135deg, #2d3952 0%, #5a74b0 100%);
   color: #fff;
-  font-size: 0.85rem;
+  font-size: 0.84rem;
   font-weight: 700;
-  box-shadow: 0 12px 22px rgba(45, 57, 82, 0.22);
+  line-height: 1;
+  box-shadow: 0 12px 22px rgba(45, 57, 82, 0.18);
 }
 
 .admin-navbar__dropdown {
@@ -466,14 +533,12 @@ const formatNotificationTime = (value) => {
 
 @media (max-width: 900px) {
   .admin-navbar {
-    flex-direction: column;
-    align-items: flex-start;
+    flex-wrap: wrap;
+    align-items: center;
   }
 
   .admin-navbar__actions {
-    width: 100%;
-    flex-wrap: wrap;
-    justify-content: flex-start;
+    margin-left: auto;
   }
 }
 </style>

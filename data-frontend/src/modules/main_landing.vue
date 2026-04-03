@@ -1,6 +1,7 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
+import AppLoader from '@/components/AppLoader.vue'
 import heroBackgroundAlt from '@/assets/better03.png'
 import heroBackground from '@/assets/better02.jpg'
 import heroBackgroundPrimary from '@/assets/bettert01.png'
@@ -19,6 +20,8 @@ const selectedFeaturedJobIndex = ref(0)
 const heroSearchKeyword = ref('')
 const heroSearchJobCategory = ref('')
 const heroSearchDisabilityCategory = ref('')
+const isHeroCategoryDropdownOpen = ref(false)
+const isHeroDisabilityDropdownOpen = ref(false)
 const isHeroSearchLoading = ref(false)
 const isLoginRouteLoading = ref(false)
 const featuredJobsListRef = ref(null)
@@ -55,6 +58,11 @@ const handleDocumentClick = (event) => {
 
   if (target.closest('.landing-mobile-sidebar') || target.closest('.landing-mobile-nav-toggle')) return
   isMobileNavOpen.value = false
+
+  if (!target.closest('.hero-search__dropdown')) {
+    isHeroCategoryDropdownOpen.value = false
+    isHeroDisabilityDropdownOpen.value = false
+  }
 }
 
 const updateScroll = () => {
@@ -436,9 +444,38 @@ const heroDisabilityOptions = [
   'Upper Limb Amputation/Deformity',
   'Visually Impaired',
 ]
+const selectedHeroJobCategoryLabel = computed(() => heroSearchJobCategory.value || 'All Categories')
+const selectedHeroDisabilityLabel = computed(() => heroSearchDisabilityCategory.value || 'All Disability Types')
+
+const closeHeroSearchDropdowns = () => {
+  isHeroCategoryDropdownOpen.value = false
+  isHeroDisabilityDropdownOpen.value = false
+}
+
+const toggleHeroSearchDropdown = (dropdown) => {
+  if (dropdown === 'category') {
+    isHeroCategoryDropdownOpen.value = !isHeroCategoryDropdownOpen.value
+    isHeroDisabilityDropdownOpen.value = false
+    return
+  }
+
+  isHeroDisabilityDropdownOpen.value = !isHeroDisabilityDropdownOpen.value
+  isHeroCategoryDropdownOpen.value = false
+}
+
+const selectHeroJobCategory = (option) => {
+  heroSearchJobCategory.value = String(option || '')
+  isHeroCategoryDropdownOpen.value = false
+}
+
+const selectHeroDisabilityCategory = (option) => {
+  heroSearchDisabilityCategory.value = String(option || '')
+  isHeroDisabilityDropdownOpen.value = false
+}
 
 const submitHeroSearch = async () => {
   if (isHeroSearchLoading.value) return
+  closeHeroSearchDropdowns()
   isHeroSearchLoading.value = true
 
   const query = {}
@@ -564,65 +601,17 @@ onBeforeUnmount(() => {
   >
     <!-- First loading screen while the page is preparing -->
     <transition name="loading-overlay">
-      <div v-if="isPageLoading" class="loading-screen">
-        <div class="loading-screen__aurora loading-screen__aurora--one" />
-        <div class="loading-screen__aurora loading-screen__aurora--two" />
-        <div class="loading-screen__grid" />
-        <div class="loading-screen__panel">
-          <div class="loading-screen__logo-shell">
-            <img class="loading-screen__logo" :src="logoPwd" alt="PWD logo" decoding="async" fetchpriority="high" />
-          </div>
-          <img class="loading-screen__wordmark" :src="pwdWordmark" alt="PWD Platform" decoding="async" fetchpriority="high" />
-          <div class="loading-screen__dots" aria-hidden="true">
-            <span class="loading-screen__dot" />
-            <span class="loading-screen__dot" />
-            <span class="loading-screen__dot" />
-          </div>
-        </div>
-      </div>
+      <AppLoader v-if="isPageLoading" :progress="72" />
     </transition>
 
     <!-- Search loading screen -->
     <transition name="loading-overlay">
-      <div v-if="isHeroSearchLoading" class="loading-screen" role="status" aria-live="polite" aria-label="Searching jobs">
-        <div class="loading-screen__aurora loading-screen__aurora--one" />
-        <div class="loading-screen__aurora loading-screen__aurora--two" />
-        <div class="loading-screen__grid" />
-        <div class="loading-screen__panel">
-          <div class="loading-screen__logo-shell">
-            <img class="loading-screen__logo" :src="logoPwd" alt="PWD logo" decoding="async" fetchpriority="high" />
-          </div>
-          <img class="loading-screen__wordmark" :src="pwdWordmark" alt="PWD Platform" decoding="async" fetchpriority="high" />
-          <p class="hero-search-loading-title">Searching jobs for you</p>
-          <p class="hero-search-loading-subtitle">Please wait while we prepare the search results.</p>
-          <div class="loading-screen__dots" aria-hidden="true">
-            <span class="loading-screen__dot" />
-            <span class="loading-screen__dot" />
-            <span class="loading-screen__dot" />
-          </div>
-        </div>
-      </div>
+      <AppLoader v-if="isHeroSearchLoading" :progress="78" />
     </transition>
 
     <!-- Login loading screen -->
     <transition name="loading-overlay">
-      <div v-if="isLoginRouteLoading" class="loading-screen" role="status" aria-live="polite" aria-label="Opening login page">
-        <div class="loading-screen__aurora loading-screen__aurora--one" />
-        <div class="loading-screen__aurora loading-screen__aurora--two" />
-        <div class="loading-screen__grid" />
-        <div class="loading-screen__panel">
-          <div class="loading-screen__logo-shell">
-            <img class="loading-screen__logo" :src="logoPwd" alt="PWD logo" decoding="async" fetchpriority="high" />
-          </div>
-          <img class="loading-screen__wordmark" :src="pwdWordmark" alt="PWD Platform" decoding="async" fetchpriority="high" />
-          <p class="hero-search-loading-subtitle">Please wait while we prepare the sign in screen.</p>
-          <div class="loading-screen__dots" aria-hidden="true">
-            <span class="loading-screen__dot" />
-            <span class="loading-screen__dot" />
-            <span class="loading-screen__dot" />
-          </div>
-        </div>
-      </div>
+      <AppLoader v-if="isLoginRouteLoading" :progress="78" />
     </transition>
 
     <!-- Main page content -->
@@ -914,33 +903,93 @@ onBeforeUnmount(() => {
                   </div>
                 </label>
 
-                <label class="hero-search__field hero-search__field--select">
-                  <div class="hero-search__control hero-search__control--select">
-                    <select v-model="heroSearchJobCategory" class="hero-search__select" aria-label="All Categories">
-                      <option value="">All Categories</option>
-                      <option v-for="option in heroJobCategoryOptions" :key="option" :value="option">{{ option }}</option>
-                    </select>
+                <div class="hero-search__field hero-search__field--select hero-search__dropdown hero-search__dropdown--category hero-search__dropdown--upward" :class="{ 'hero-search__dropdown--open': isHeroCategoryDropdownOpen }">
+                  <button
+                    type="button"
+                    class="hero-search__control hero-search__control--select hero-search__trigger"
+                    aria-label="All Categories"
+                    :aria-expanded="isHeroCategoryDropdownOpen ? 'true' : 'false'"
+                    @click.stop="toggleHeroSearchDropdown('category')"
+                  >
+                    <span class="hero-search__value" :class="{ 'hero-search__value--filled': heroSearchJobCategory }">
+                      {{ selectedHeroJobCategoryLabel }}
+                    </span>
                     <span class="hero-search__caret" aria-hidden="true">
                       <svg viewBox="0 0 20 20" fill="none">
                         <path d="M5 7.5L10 12.5L15 7.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
                       </svg>
                     </span>
-                  </div>
-                </label>
+                  </button>
 
-                <label class="hero-search__field hero-search__field--select">
-                  <div class="hero-search__control hero-search__control--select">
-                    <select v-model="heroSearchDisabilityCategory" class="hero-search__select" aria-label="All Disability Types">
-                      <option value="">All Disability Types</option>
-                      <option v-for="option in heroDisabilityOptions" :key="option" :value="option">{{ option }}</option>
-                    </select>
+                  <transition name="hero-search-dropdown">
+                    <div v-if="isHeroCategoryDropdownOpen" class="hero-search__menu" role="listbox" aria-label="All Categories">
+                      <button
+                        type="button"
+                        class="hero-search__option"
+                        :class="{ 'hero-search__option--active': !heroSearchJobCategory }"
+                        @click.stop="selectHeroJobCategory('')"
+                      >
+                        <span class="hero-search__option-mark" aria-hidden="true" />
+                        <span>All Categories</span>
+                      </button>
+                      <button
+                        v-for="option in heroJobCategoryOptions"
+                        :key="option"
+                        type="button"
+                        class="hero-search__option"
+                        :class="{ 'hero-search__option--active': heroSearchJobCategory === option }"
+                        @click.stop="selectHeroJobCategory(option)"
+                      >
+                        <span class="hero-search__option-mark" aria-hidden="true" />
+                        <span>{{ option }}</span>
+                      </button>
+                    </div>
+                  </transition>
+                </div>
+
+                <div class="hero-search__field hero-search__field--select hero-search__dropdown hero-search__dropdown--disability hero-search__dropdown--upward" :class="{ 'hero-search__dropdown--open': isHeroDisabilityDropdownOpen }">
+                  <button
+                    type="button"
+                    class="hero-search__control hero-search__control--select hero-search__trigger"
+                    aria-label="All Disability Types"
+                    :aria-expanded="isHeroDisabilityDropdownOpen ? 'true' : 'false'"
+                    @click.stop="toggleHeroSearchDropdown('disability')"
+                  >
+                    <span class="hero-search__value" :class="{ 'hero-search__value--filled': heroSearchDisabilityCategory }">
+                      {{ selectedHeroDisabilityLabel }}
+                    </span>
                     <span class="hero-search__caret" aria-hidden="true">
                       <svg viewBox="0 0 20 20" fill="none">
                         <path d="M5 7.5L10 12.5L15 7.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
                       </svg>
                     </span>
-                  </div>
-                </label>
+                  </button>
+
+                  <transition name="hero-search-dropdown">
+                    <div v-if="isHeroDisabilityDropdownOpen" class="hero-search__menu" role="listbox" aria-label="All Disability Types">
+                      <button
+                        type="button"
+                        class="hero-search__option"
+                        :class="{ 'hero-search__option--active': !heroSearchDisabilityCategory }"
+                        @click.stop="selectHeroDisabilityCategory('')"
+                      >
+                        <span class="hero-search__option-mark" aria-hidden="true" />
+                        <span>All Disability Types</span>
+                      </button>
+                      <button
+                        v-for="option in heroDisabilityOptions"
+                        :key="option"
+                        type="button"
+                        class="hero-search__option"
+                        :class="{ 'hero-search__option--active': heroSearchDisabilityCategory === option }"
+                        @click.stop="selectHeroDisabilityCategory(option)"
+                      >
+                        <span class="hero-search__option-mark" aria-hidden="true" />
+                        <span>{{ option }}</span>
+                      </button>
+                    </div>
+                  </transition>
+                </div>
 
                 <button class="hero-search__button" :class="{ 'hero-search__button--loading': isHeroSearchLoading }" type="submit" :disabled="isHeroSearchLoading">
                   <span v-if="isHeroSearchLoading" class="hero-search__button-spinner" aria-hidden="true" />

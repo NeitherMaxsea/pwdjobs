@@ -20,6 +20,10 @@ const props = defineProps({
     type: String,
     default: 'Close',
   },
+  showCloseButton: {
+    type: Boolean,
+    default: true,
+  },
   maxWidth: {
     type: String,
     default: '34rem',
@@ -47,7 +51,7 @@ const headingId = computed(() =>
             <p v-if="subtitle">{{ subtitle }}</p>
           </div>
 
-          <button type="button" class="admin-simple-modal__close" @click="emit('close')">
+          <button v-if="showCloseButton" type="button" class="admin-simple-modal__close" @click="emit('close')">
             {{ closeLabel }}
           </button>
         </header>

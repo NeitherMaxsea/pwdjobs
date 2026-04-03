@@ -1,21 +1,26 @@
 import { deleteApp, initializeApp } from 'firebase/app'
 import {
+  browserSessionPersistence,
   createUserWithEmailAndPassword,
+  fetchSignInMethodsForEmail,
   getAuth,
+  inMemoryPersistence,
+  setPersistence,
   signInWithEmailAndPassword,
   signOut,
 } from 'firebase/auth'
 import { httpsCallable } from 'firebase/functions'
 import {
+  addDoc,
   collection,
-  deleteDoc,
   doc,
   getDoc,
   getDocs,
   limit,
   onSnapshot,
+  orderBy,
   query,
-  updateDoc,
+  serverTimestamp,
   where,
   writeBatch,
 } from 'firebase/firestore'
@@ -24,12 +29,30 @@ import { app, auth, cloudFunctions, db, storage } from '@/firebase'
 
 const USERS_COLLECTION = 'users'
 const EMPLOYERS_COLLECTION = 'employers'
+const WORKSPACE_USERS_SUBCOLLECTION = 'workspace_users'
 const APPLICANT_REGISTRATION_COLLECTION = 'applicant_registration'
 const DELETED_USER_HISTORY_COLLECTION = 'deleted_user_history'
+const ACTIVITY_LOGS_COLLECTION = 'activity_logs'
+const AUTH_USER_STORAGE_KEY = 'authUser'
+const AUTH_TOKEN_STORAGE_KEY = 'authToken'
+const ACCOUNT_PUBLIC_ID_CONFIG = {
+  applicant: { prefix: 'PWD', start: 1, width: 3 },
+  employer: { prefix: 'BUS', start: 101, width: 3 },
+}
 
 const normalizeEmail = (value) => String(value || '').trim().toLowerCase()
 const text = (value) => String(value || '').trim()
 const cloneJson = (value) => JSON.parse(JSON.stringify(value))
+const stripUndefined = (value) => {
+  if (Array.isArray(value)) return value.map(stripUndefined)
+  if (!value || typeof value !== 'object') return value
+
+  return Object.fromEntries(
+    Object.entries(value)
+      .filter(([, entry]) => entry !== undefined)
+      .map(([key, entry]) => [key, stripUndefined(entry)]),
+  )
+}
 const timestampText = (value) => {
   if (!value) return ''
   if (typeof value === 'string') return value.trim()
@@ -43,32 +66,65 @@ const daysFromNowIso = (days) => new Date(Date.now() + days * 24 * 60 * 60 * 100
 const waitForAuthReady = () =>
   typeof auth.authStateReady === 'function' ? auth.authStateReady() : Promise.resolve()
 
-const ensureAuthenticatedUserSession = async (credential) => {
-  const signedInUser = credential?.user
-  if (!signedInUser) {
-    throw new Error('Firebase Authentication did not return the newly created user session.')
+const getSessionStorage = () =>
+  typeof window !== 'undefined' && window.sessionStorage ? window.sessionStorage : null
+
+const getLocalStorage = () =>
+  typeof window !== 'undefined' && window.localStorage ? window.localStorage : null
+
+const writeAuthStorageValue = (key, value) => {
+  const sessionStore = getSessionStorage()
+  const localStore = getLocalStorage()
+
+  if (value === null) {
+    sessionStore?.removeItem(key)
+    localStore?.removeItem(key)
+    return
   }
 
-  await waitForAuthReady()
-  await signedInUser.getIdToken(true)
-  await waitForAuthReady()
-
-  if (auth.currentUser?.uid !== signedInUser.uid) {
-    throw new Error('Firebase Authentication is not ready yet for profile uploads. Please try again.')
-  }
-
-  return signedInUser
+  sessionStore?.setItem(key, value)
+  localStore?.setItem(key, value)
 }
 
-const stripUndefined = (value) => {
-  if (Array.isArray(value)) return value.map(stripUndefined)
-  if (!value || typeof value !== 'object') return value
+const readAuthStorageValue = (key) => {
+  const sessionStore = getSessionStorage()
+  const localStore = getLocalStorage()
+  const sessionValue = sessionStore?.getItem(key)
 
-  return Object.fromEntries(
-    Object.entries(value)
-      .filter(([, entry]) => entry !== undefined)
-      .map(([key, entry]) => [key, stripUndefined(entry)]),
-  )
+  if (sessionValue) return sessionValue
+
+  const localValue = localStore?.getItem(key)
+  if (!localValue) return ''
+
+  sessionStore?.setItem(key, localValue)
+  localStore?.removeItem(key)
+  return localValue
+}
+
+const parsePublicIdSequence = (value, prefix) => {
+  const normalized = String(value || '').trim().toUpperCase()
+  const match = normalized.match(new RegExp(`^${prefix}-(\\d+)$`))
+  return match ? Number(match[1]) : null
+}
+
+const formatPublicId = (role, sequence) => {
+  const config = ACCOUNT_PUBLIC_ID_CONFIG[role]
+  if (!config) return ''
+  return `${config.prefix}-${String(sequence).padStart(config.width, '0')}`
+}
+
+const buildFallbackPublicId = (role, seed) => {
+  const config = ACCOUNT_PUBLIC_ID_CONFIG[role]
+  if (!config) return ''
+
+  const normalizedSeed = String(seed || `${role}-${Date.now()}`).trim()
+  let hash = 0
+
+  for (let index = 0; index < normalizedSeed.length; index += 1) {
+    hash = ((hash * 31) + normalizedSeed.charCodeAt(index)) % 900000
+  }
+
+  return formatPublicId(role, config.start + hash)
 }
 
 const getFirebaseServiceErrorMessage = (error, fallback = '') => {
@@ -76,55 +132,154 @@ const getFirebaseServiceErrorMessage = (error, fallback = '') => {
   const message = text(error?.message).toLowerCase()
 
   if (code === 'auth/operation-not-allowed') {
-    return 'Email/password sign-in is not enabled in Firebase Authentication.'
+    return 'Sign in is not available right now.'
   }
 
   if (code === 'auth/network-request-failed') {
-    return 'Firebase could not be reached. Check your internet connection and Firebase project settings.'
+    return 'Unable to connect right now. Check your internet connection and try again.'
   }
 
   if (code === 'auth/invalid-api-key') {
-    return 'Your Firebase API key is invalid or does not match this project.'
+    return 'Sign in is not available right now.'
   }
 
   if (code === 'auth/app-not-authorized' || code === 'auth/unauthorized-domain') {
-    return 'This app domain is not authorized in Firebase Authentication.'
+    return 'This app is not ready for sign in on this device yet.'
   }
 
   if (code === 'permission-denied' || code === 'firestore/permission-denied' || code === 'storage/unauthorized') {
-    return 'Firebase rules are blocking this request. Check your Firestore or Storage rules.'
+    return 'This request could not be completed right now.'
   }
 
   if (code === 'storage/unauthenticated') {
-    return 'Firebase Storage did not receive your signed-in session yet. Please try registering again.'
+    return 'Your session was not ready yet. Please try again.'
   }
 
   if (code === 'failed-precondition') {
-    return 'Cloud Firestore is not ready yet. Create the Firestore Database in your Firebase project first.'
+    return 'This service is not ready yet. Please try again later.'
   }
 
   if (message.includes('client is offline')) {
-    return 'Cloud Firestore could not connect to Firebase. Reload the page and try again.'
+    return 'Unable to connect right now. Reload the page and try again.'
   }
 
   if (code === 'unavailable') {
-    return 'Cloud Firestore is temporarily unavailable. Reload the page and try again.'
+    return 'This service is temporarily unavailable. Reload the page and try again.'
   }
 
   if (code === 'storage/bucket-not-found') {
-    return 'Firebase Storage bucket is not configured for this project.'
+    return 'File upload is not available right now.'
   }
 
   if (code === 'storage/retry-limit-exceeded') {
-    return 'Firebase Storage upload timed out. Please try again.'
+    return 'The request timed out. Please try again.'
   }
 
   if (code === 'storage/unknown') {
-    return 'Firebase Storage returned an unknown error. Check the bucket and Storage rules.'
+    return 'File upload failed. Please try again.'
+  }
+
+  if (code === 'auth/internal-error') {
+    return 'Sign in is temporarily unavailable. Please reload the page and try again.'
+  }
+
+  if (code === 'auth/web-storage-unsupported') {
+    return 'Your browser could not start the session. Reload the page and try again.'
+  }
+
+  if (message.includes('persistence')) {
+    return 'Your browser could not keep the session. Reload the page and try again.'
   }
 
   return fallback
 }
+
+const normalizeWorkspacePermissionRoleSnapshot = (profile) => {
+  const rawSnapshot =
+    profile?.permissionRoleSnapshot
+    || profile?.workspace_permission_role
+    || profile?.permission_role_snapshot
+
+  if (!rawSnapshot || typeof rawSnapshot !== 'object' || Array.isArray(rawSnapshot)) {
+    return null
+  }
+
+  return stripUndefined({
+    id: text(rawSnapshot.id || profile?.roleId || profile?.permissionRoleId),
+    name: text(rawSnapshot.name || profile?.permissionRoleName),
+    color: text(rawSnapshot.color),
+    modules: Array.isArray(rawSnapshot.modules)
+      ? rawSnapshot.modules.map((module) =>
+          stripUndefined({
+            id: text(module?.id),
+            label: text(module?.label),
+            description: text(module?.description),
+            sectionId: text(module?.sectionId),
+            sectionLabel: text(module?.sectionLabel),
+            permissions: stripUndefined({
+              view: module?.permissions?.view === true,
+              edit: module?.permissions?.edit === true,
+              full: module?.permissions?.full === true,
+            }),
+          }))
+      : [],
+  })
+}
+
+const normalizeWorkspacePermissionRoles = (profile) => {
+  const rawRoles = Array.isArray(profile?.workspace_permission_roles)
+    ? profile.workspace_permission_roles
+    : Array.isArray(profile?.workspacePermissionRoles)
+      ? profile.workspacePermissionRoles
+      : []
+
+  if (!rawRoles.length) return []
+
+  const seenRoleIds = new Set()
+
+  return rawRoles
+    .map((role, index) => {
+      const normalizedRole = normalizeWorkspacePermissionRoleSnapshot({
+        roleId: role?.id,
+        permissionRoleId: role?.id,
+        permissionRoleName: role?.name,
+        permissionRoleSnapshot: role,
+      })
+      const roleId = text(normalizedRole?.id)
+
+      if (!roleId || seenRoleIds.has(roleId)) return null
+      seenRoleIds.add(roleId)
+
+      return stripUndefined({
+        ...normalizedRole,
+        id: roleId,
+        name: text(normalizedRole?.name) || `Role ${index + 1}`,
+        color: text(normalizedRole?.color),
+      })
+    })
+    .filter(Boolean)
+}
+
+const configureSignInPersistence = async () => {
+  try {
+    await setPersistence(auth, browserSessionPersistence)
+  } catch (error) {
+    const persistenceError = getFirebaseServiceErrorMessage(error)
+
+    try {
+      await setPersistence(auth, inMemoryPersistence)
+    } catch (fallbackError) {
+      throw new Error(
+        getFirebaseServiceErrorMessage(
+          fallbackError,
+          persistenceError || 'Unable to start your session right now.',
+        ),
+      )
+    }
+  }
+}
+
+
 
 const safeFileName = (value) => {
   const normalized = String(value || '')
@@ -244,6 +399,7 @@ const mapProfileToStoredUser = (profile) => {
   const normalizedProfile = {
     id: profile.id,
     uid: profile.id,
+    public_id: text(profile.public_id),
     email: normalizeEmail(profile.email),
     role: text(profile.role),
     name: text(profile.name) || 'User',
@@ -252,6 +408,57 @@ const mapProfileToStoredUser = (profile) => {
     approval_status: text(profile.approval_status),
     email_verified: profile.email_verified === true,
     email_verified_at: text(profile.email_verified_at),
+  }
+  const normalizedRoleId = text(profile.roleId || profile.permissionRoleId)
+  const normalizedPermissionRoleName = text(profile.permissionRoleName)
+  const normalizedPermissionRoleSnapshot = normalizeWorkspacePermissionRoleSnapshot(profile)
+  const normalizedWorkspacePermissionRoles = normalizeWorkspacePermissionRoles(profile)
+  const workspaceOwnerId = text(profile.workspace_owner_id || profile.workspaceOwnerId)
+  const workspaceOwnerEmail = normalizeEmail(profile.workspace_owner_email || profile.workspaceOwnerEmail)
+  const workspaceOwnerRole = text(profile.workspace_owner_role || profile.workspaceOwnerRole)
+  const workspaceOwnerName = text(profile.workspace_owner_name || profile.workspaceOwnerName)
+
+  if (normalizedRoleId) {
+    normalizedProfile.roleId = normalizedRoleId
+    normalizedProfile.permissionRoleId = normalizedRoleId
+  }
+
+  if (normalizedPermissionRoleName) {
+    normalizedProfile.permissionRoleName = normalizedPermissionRoleName
+  }
+
+  if (normalizedPermissionRoleSnapshot) {
+    normalizedProfile.permissionRoleSnapshot = normalizedPermissionRoleSnapshot
+    normalizedProfile.workspace_permission_role = cloneJson(normalizedPermissionRoleSnapshot)
+  }
+
+  if (normalizedWorkspacePermissionRoles.length) {
+    normalizedProfile.workspace_permission_roles = cloneJson(normalizedWorkspacePermissionRoles)
+    normalizedProfile.workspacePermissionRoles = cloneJson(normalizedWorkspacePermissionRoles)
+  }
+
+  if (workspaceOwnerId) {
+    normalizedProfile.workspace_owner_id = workspaceOwnerId
+    normalizedProfile.workspaceOwnerId = workspaceOwnerId
+  }
+
+  if (workspaceOwnerEmail) {
+    normalizedProfile.workspace_owner_email = workspaceOwnerEmail
+    normalizedProfile.workspaceOwnerEmail = workspaceOwnerEmail
+  }
+
+  if (workspaceOwnerRole) {
+    normalizedProfile.workspace_owner_role = workspaceOwnerRole
+    normalizedProfile.workspaceOwnerRole = workspaceOwnerRole
+  }
+
+  if (workspaceOwnerName) {
+    normalizedProfile.workspace_owner_name = workspaceOwnerName
+    normalizedProfile.workspaceOwnerName = workspaceOwnerName
+  }
+
+  if (profile.workspace_member === true) {
+    normalizedProfile.workspace_member = true
   }
 
   if (normalizedProfile.role === 'applicant') {
@@ -265,6 +472,9 @@ const mapProfileToStoredUser = (profile) => {
     normalizedProfile.company_category = text(profile.company_category)
     normalizedProfile.company_location = text(profile.company_location)
     normalizedProfile.company_contact_number = text(profile.company_contact_number)
+    normalizedProfile.business_contact_email = normalizeEmail(
+      profile.business_contact_email || profile.email,
+    )
     normalizedProfile.company_organization_type = normalizeEmployerOrganizationType(profile.company_organization_type)
     normalizedProfile.companyOrganizationType = normalizedProfile.company_organization_type
   }
@@ -274,20 +484,98 @@ const mapProfileToStoredUser = (profile) => {
 
 const persistAuthSession = async (profile, firebaseUser = null) => {
   const storedUser = mapProfileToStoredUser(profile)
-  localStorage.setItem('authUser', JSON.stringify(storedUser))
+  writeAuthStorageValue(AUTH_USER_STORAGE_KEY, JSON.stringify(storedUser))
 
   if (firebaseUser) {
     const token = await firebaseUser.getIdToken()
-    localStorage.setItem('authToken', token)
+    writeAuthStorageValue(AUTH_TOKEN_STORAGE_KEY, token)
   }
 
   return storedUser
 }
 
+export const doesStoredSessionMatchFirebaseUser = async (storedUser = null) => {
+  await waitForAuthReady()
+
+  const firebaseUid = text(auth.currentUser?.uid)
+  const resolvedStoredUser = storedUser || getStoredAuthUser()
+  const storedUid = text(resolvedStoredUser?.uid || resolvedStoredUser?.id)
+
+  if (!firebaseUid || !storedUid) return false
+
+  return firebaseUid === storedUid
+}
+
 const getUserDocRef = (uid) => doc(db, USERS_COLLECTION, uid)
 const getEmployerDocRef = (uid) => doc(db, EMPLOYERS_COLLECTION, uid)
+const getWorkspaceUserDirectoryDocRef = (workspaceOwnerId, uid) =>
+  doc(db, EMPLOYERS_COLLECTION, workspaceOwnerId, WORKSPACE_USERS_SUBCOLLECTION, uid)
+const getWorkspaceUserDirectoryCollectionRef = (workspaceOwnerId) =>
+  collection(db, EMPLOYERS_COLLECTION, workspaceOwnerId, WORKSPACE_USERS_SUBCOLLECTION)
 const getApplicantRegistrationDocRef = (uid) => doc(db, APPLICANT_REGISTRATION_COLLECTION, uid)
 const getDeletedUserHistoryDocRef = (uid) => doc(db, DELETED_USER_HISTORY_COLLECTION, uid)
+
+const buildActivityActor = (fallbackUser = null) => {
+  const actor = fallbackUser || getStoredAuthUser() || {}
+  return {
+    uid: text(actor.uid || actor.id || auth.currentUser?.uid),
+    email: normalizeEmail(actor.email || auth.currentUser?.email),
+    role: text(actor.role),
+    name: text(actor.name || actor.company_name),
+  }
+}
+
+const buildActivityLogEntry = (entry = {}, fallbackUser = null) => {
+  const actor = buildActivityActor(fallbackUser)
+  return {
+    action: text(entry.action),
+    action_label: text(entry.actionLabel),
+    description: text(entry.description),
+    target_type: text(entry.targetType),
+    target_id: text(entry.targetId),
+    target_name: text(entry.targetName),
+    target_email: normalizeEmail(entry.targetEmail),
+    status: text(entry.status) || 'success',
+    source: text(entry.source) || 'frontend',
+    actor,
+    created_at: nowIso(),
+    created_at_server: serverTimestamp(),
+    metadata: cloneJson(entry.metadata || {}),
+  }
+}
+
+export const recordSystemActivity = async (entry = {}, fallbackUser = null) => {
+  const normalizedEntry = buildActivityLogEntry(entry, fallbackUser)
+  if (!normalizedEntry.action || !normalizedEntry.actor.uid) return null
+
+  try {
+    return await addDoc(collection(db, ACTIVITY_LOGS_COLLECTION), normalizedEntry)
+  } catch (error) {
+    console.error('Failed to record system activity', error)
+    return null
+  }
+}
+
+const normalizeActivityLogRecord = (record = {}) => ({
+  id: text(record.id),
+  action: text(record.action),
+  actionLabel: text(record.action_label),
+  description: text(record.description),
+  targetType: text(record.target_type),
+  targetId: text(record.target_id),
+  targetName: text(record.target_name),
+  targetEmail: normalizeEmail(record.target_email),
+  status: text(record.status) || 'success',
+  source: text(record.source) || 'frontend',
+  actor: {
+    uid: text(record.actor?.uid),
+    email: normalizeEmail(record.actor?.email),
+    role: text(record.actor?.role),
+    name: text(record.actor?.name),
+  },
+  metadata: cloneJson(record.metadata || {}),
+  createdAt: timestampText(record.created_at_server) || text(record.created_at),
+})
 
 const toApplicantProfileDocument = (profile, sourceCollection = APPLICANT_REGISTRATION_COLLECTION) => {
   const baseProfile = profile || {}
@@ -301,6 +589,7 @@ const toApplicantProfileDocument = (profile, sourceCollection = APPLICANT_REGIST
   return stripUndefined({
     id: uid,
     uid,
+    public_id: text(baseProfile.public_id || registration.public_id),
     email: normalizeEmail(baseProfile.email),
     role: 'applicant',
     name: text(baseProfile.name) || `${firstName} ${lastName}`.trim() || 'Applicant',
@@ -438,6 +727,7 @@ const toApplicantRecord = (profile) => {
 
   return {
     id: profile.id,
+    public_id: text(profile.public_id || registration.public_id),
     approval_status: text(profile.approval_status) || 'pending',
     created_at: text(profile.created_at) || text(registration.created_at),
     submitted_at: text(registration.submitted_at) || text(profile.created_at),
@@ -480,6 +770,7 @@ const toApplicantRecord = (profile) => {
 
 const toEmployerRecord = (profile) => ({
   id: profile.id,
+  public_id: text(profile.public_id),
   approval_status: text(profile.approval_status) || 'pending',
   email_verified: profile.email_verified === true,
   email_verified_at: text(profile.email_verified_at),
@@ -513,6 +804,7 @@ const toEmployerCollectionRecord = (profile) =>
   stripUndefined({
     ...toEmployerRecord(profile),
     uid: profile.id,
+    public_id: text(profile.public_id),
     role: 'employer',
     account_type: normalizeEmployerOrganizationType(profile.company_organization_type),
   })
@@ -524,21 +816,103 @@ const getApplicantProfileDocRef = (profileOrUid) => {
     : getApplicantRegistrationDocRef(profileOrUid.id)
 }
 
-const writeProfileDocuments = async (profile) => {
-  const batch = writeBatch(db)
-  const role = text(profile.role)
+const generateNextPublicId = async (role) => {
+  const config = ACCOUNT_PUBLIC_ID_CONFIG[role]
+  if (!config) return ''
 
-  if (role === 'applicant') {
-    batch.set(getApplicantRegistrationDocRef(profile.id), toApplicantProfileDocument(profile, ''))
-  } else {
-    batch.set(getUserDocRef(profile.id), profile)
+  const profiles = await getAllProfiles()
+  const roleProfiles = profiles.filter((profile) => text(profile.role) === role)
+
+  let maxSequence = config.start - 1 + roleProfiles.length
+
+  roleProfiles.forEach((profile) => {
+    const sequence = parsePublicIdSequence(profile?.public_id, config.prefix)
+    if (Number.isFinite(sequence)) {
+      maxSequence = Math.max(maxSequence, sequence)
+    }
+  })
+
+  return formatPublicId(role, maxSequence + 1)
+}
+
+const ensureProfilePublicId = async (profile) => {
+  const role = text(profile?.role)
+  if (!ACCOUNT_PUBLIC_ID_CONFIG[role]) return profile
+  if (text(profile?.public_id)) return profile
+
+  let publicId = ''
+  try {
+    publicId = await generateNextPublicId(role)
+  } catch (error) {
+    const errorCode = text(error?.code)
+    if (errorCode !== 'permission-denied' && errorCode !== 'firestore/permission-denied') {
+      throw error
+    }
+
+    publicId = buildFallbackPublicId(role, text(profile?.id || profile?.uid || profile?.email))
   }
 
+  return {
+    ...profile,
+    public_id: publicId,
+  }
+}
+
+const withResolvedProfilePublicId = (profile) => {
+  const role = text(profile?.role)
+  if (!ACCOUNT_PUBLIC_ID_CONFIG[role]) return profile
+  if (text(profile?.public_id)) return profile
+
+  return {
+    ...profile,
+    public_id: buildFallbackPublicId(role, text(profile?.id || profile?.uid || profile?.email)),
+  }
+}
+
+const persistMissingProfilePublicId = async (profile) => {
+  const role = text(profile?.role)
+  const profileId = text(profile?.id || profile?.uid)
+
+  if (!ACCOUNT_PUBLIC_ID_CONFIG[role] || !profileId || text(profile?.public_id)) {
+    return withResolvedProfilePublicId(profile)
+  }
+
+  const nextProfile = await ensureProfilePublicId(profile)
+  const publicId = text(nextProfile?.public_id)
+
+  if (!publicId) return nextProfile
+
+  const batch = writeBatch(db)
+
   if (role === 'employer') {
-    batch.set(getEmployerDocRef(profile.id), toEmployerCollectionRecord(profile))
+    batch.set(getUserDocRef(profileId), { public_id: publicId }, { merge: true })
+    batch.set(getEmployerDocRef(profileId), { public_id: publicId }, { merge: true })
+  } else if (role === 'applicant') {
+    batch.set(getApplicantRegistrationDocRef(profileId), { public_id: publicId }, { merge: true })
+    batch.set(getUserDocRef(profileId), { public_id: publicId }, { merge: true })
   }
 
   await batch.commit()
+  return nextProfile
+}
+
+const writeProfileDocuments = async (profile) => {
+  const nextProfile = await ensureProfilePublicId(profile)
+  const batch = writeBatch(db)
+  const role = text(nextProfile.role)
+
+  if (role === 'applicant') {
+    batch.set(getApplicantRegistrationDocRef(nextProfile.id), toApplicantProfileDocument(nextProfile, ''))
+  } else {
+    batch.set(getUserDocRef(nextProfile.id), nextProfile)
+  }
+
+  if (role === 'employer') {
+    batch.set(getEmployerDocRef(nextProfile.id), toEmployerCollectionRecord(nextProfile))
+  }
+
+  await batch.commit()
+  return nextProfile
 }
 
 const updateEmployerDocuments = async (employerId, updates) => {
@@ -621,14 +995,13 @@ const deleteProfileDocuments = async ({ uid, role }) => {
 const toFirebaseErrorMessage = (error, mode = 'login') => {
   const code = text(error?.code)
   const serviceMessage = getFirebaseServiceErrorMessage(error)
-  const activeProjectId = text(app?.options?.projectId)
 
   if (serviceMessage) return serviceMessage
 
   if (code === 'auth/email-already-in-use') {
-    return activeProjectId
-      ? `This email is still registered in Firebase Authentication for ${activeProjectId}. Delete it from Authentication > Users, then try again.`
-      : 'This email is still registered in Firebase Authentication. Delete it from Authentication > Users, then try again.'
+    return mode === 'register'
+      ? 'This email is already registered. Please sign in instead.'
+      : 'This email is already in use.'
   }
   if (code === 'auth/invalid-email') return 'Please enter a valid email address.'
   if (code === 'auth/weak-password') return 'Password must be at least 6 characters.'
@@ -639,7 +1012,7 @@ const toFirebaseErrorMessage = (error, mode = 'login') => {
   if (code === 'auth/user-not-found') {
     return mode === 'register'
       ? 'Registration failed. Please review your account details.'
-      : 'No account was found for this email address.'
+      : 'Email not found.'
   }
 
   if (code === 'auth/wrong-password') {
@@ -656,7 +1029,7 @@ const toFirebaseErrorMessage = (error, mode = 'login') => {
 
   return mode === 'register'
     ? 'Registration failed. Please try again.'
-    : 'Unable to sign in with Firebase right now.'
+    : 'Unable to sign in right now. Please try again.'
 }
 
 const recoverRegistrationCredential = async ({ email, password }) => {
@@ -667,7 +1040,7 @@ const recoverRegistrationCredential = async ({ email, password }) => {
     const code = text(error?.code)
     if (code === 'auth/invalid-credential' || code === 'auth/wrong-password') {
       throw new Error(
-        'This email still has a Firebase Authentication account. Use its current password or delete it from Authentication > Users before registering again.',
+        'This email already has an account. Use the correct password or sign in instead.',
       )
     }
 
@@ -686,18 +1059,20 @@ const recoverRegistrationCredential = async ({ email, password }) => {
 
     if (error instanceof Error) throw error
 
-    throw new Error('Unable to load your existing Firebase account details right now.')
+    throw new Error('Unable to load your account details right now.')
   }
 }
 
 export const clearAuthSession = () => {
-  localStorage.removeItem('authToken')
-  localStorage.removeItem('authUser')
+  writeAuthStorageValue(AUTH_TOKEN_STORAGE_KEY, null)
+  writeAuthStorageValue(AUTH_USER_STORAGE_KEY, null)
   void signOut(auth).catch(() => {})
 }
 
+export const getStoredAuthToken = () => readAuthStorageValue(AUTH_TOKEN_STORAGE_KEY)
+
 export const getStoredAuthUser = () => {
-  const rawUser = localStorage.getItem('authUser')
+  const rawUser = readAuthStorageValue(AUTH_USER_STORAGE_KEY)
   if (!rawUser) return null
 
   try {
@@ -708,13 +1083,214 @@ export const getStoredAuthUser = () => {
   }
 }
 
+const syncStoredAuthUserWithProfile = (profile) => {
+  if (!profile || typeof profile !== 'object') return null
+
+  const mappedProfile = mapProfileToStoredUser(profile)
+  setStoredAuthUser(mappedProfile)
+  return mappedProfile
+}
+
+export const refreshStoredAuthUserProfile = async (uid = '') => {
+  const targetUid = text(uid || getStoredAuthUser()?.id || auth.currentUser?.uid)
+  if (!targetUid) return null
+
+  const profile = await getProfileByUid(targetUid)
+  if (!profile) return null
+
+  return syncStoredAuthUserWithProfile(profile)
+}
+
+export const subscribeToStoredAuthUserProfile = (handleNext, handleError) => {
+  let isClosed = false
+  let stopSnapshot = () => {}
+
+  waitForAuthReady()
+    .then(async () => {
+      if (isClosed) return
+
+      const targetUid = text(getStoredAuthUser()?.id || auth.currentUser?.uid)
+      if (!targetUid) {
+        if (typeof handleNext === 'function') handleNext(null)
+        return
+      }
+
+      const profile = await getProfileByUid(targetUid)
+      if (isClosed) return
+
+      if (!profile) {
+        if (typeof handleNext === 'function') handleNext(null)
+        return
+      }
+
+      const profileDocRef = text(profile.__collection) === APPLICANT_REGISTRATION_COLLECTION
+        ? getApplicantRegistrationDocRef(targetUid)
+        : getUserDocRef(targetUid)
+
+      stopSnapshot = onSnapshot(
+        profileDocRef,
+        (snapshot) => {
+          if (!snapshot.exists()) {
+            if (typeof handleNext === 'function') handleNext(null)
+            return
+          }
+
+          const nextStoredUser = syncStoredAuthUserWithProfile({
+            id: snapshot.id,
+            ...snapshot.data(),
+            __collection: text(profile.__collection) || USERS_COLLECTION,
+          })
+
+          if (typeof handleNext === 'function') handleNext(nextStoredUser)
+        },
+        (error) => {
+          if (typeof handleError === 'function') handleError(error)
+        },
+      )
+    })
+    .catch((error) => {
+      if (!isClosed && typeof handleError === 'function') handleError(error)
+    })
+
+  return () => {
+    isClosed = true
+    stopSnapshot()
+  }
+}
+
+export const subscribeToBusinessWorkspaceUsers = (workspaceOwnerId, handleNext, handleError) => {
+  let isClosed = false
+  let stopSnapshot = () => {}
+  const normalizedWorkspaceOwnerId = text(workspaceOwnerId)
+
+  if (!normalizedWorkspaceOwnerId) {
+    if (typeof handleNext === 'function') handleNext([])
+    return () => {}
+  }
+
+  waitForAuthReady()
+    .then(() => {
+      if (isClosed) return
+
+      stopSnapshot = onSnapshot(
+        query(getWorkspaceUserDirectoryCollectionRef(normalizedWorkspaceOwnerId)),
+        (snapshot) => {
+          const workspaceUsers = snapshot.docs
+            .map((entry) => ({
+              id: entry.id,
+              ...entry.data(),
+              __collection: WORKSPACE_USERS_SUBCOLLECTION,
+            }))
+            .sort((left, right) => {
+              const leftTime = Date.parse(left?.created_at || '') || 0
+              const rightTime = Date.parse(right?.created_at || '') || 0
+
+              if (leftTime !== rightTime) return rightTime - leftTime
+
+              return text(left?.name).localeCompare(text(right?.name))
+            })
+            .map((profile) => mapProfileToStoredUser(profile))
+
+          if (typeof handleNext === 'function') handleNext(workspaceUsers)
+        },
+        (error) => {
+          if (typeof handleError === 'function') handleError(error)
+        },
+      )
+    })
+    .catch((error) => {
+      if (!isClosed && typeof handleError === 'function') handleError(error)
+    })
+
+  return () => {
+    isClosed = true
+    stopSnapshot()
+  }
+}
+
+export const syncBusinessWorkspaceUserDirectory = async (workspaceOwnerId) => {
+  const normalizedWorkspaceOwnerId = text(workspaceOwnerId)
+
+  if (!normalizedWorkspaceOwnerId) {
+    return {
+      synced: false,
+      workspaceOwnerId: '',
+      syncedWorkspaceUserCount: 0,
+    }
+  }
+
+  try {
+    await waitForAuthReady()
+    const syncWorkspaceDirectory = httpsCallable(cloudFunctions, 'syncBusinessWorkspaceUserDirectory')
+    const result = await syncWorkspaceDirectory({
+      workspaceOwnerId: normalizedWorkspaceOwnerId,
+    })
+
+    return {
+      synced: result?.data?.synced === true,
+      workspaceOwnerId: text(result?.data?.workspaceOwnerId || normalizedWorkspaceOwnerId),
+      syncedWorkspaceUserCount: Number(result?.data?.syncedWorkspaceUserCount || 0),
+    }
+  } catch (error) {
+    const code = text(error?.code).toLowerCase()
+
+    if (code === 'functions/not-found') {
+      throw new Error(
+        'The syncBusinessWorkspaceUserDirectory Firebase function is not deployed yet. Deploy your Functions first, then refresh the workspace directory again.',
+      )
+    }
+
+    if (code === 'functions/unauthenticated') {
+      throw new Error('Sign in again before syncing the workspace directory.')
+    }
+
+    if (code === 'functions/permission-denied') {
+      throw new Error(text(error?.message) || 'Your account is not allowed to sync this workspace directory.')
+    }
+
+    if (code === 'functions/invalid-argument' || code === 'functions/failed-precondition') {
+      throw new Error(text(error?.message) || 'The workspace directory could not be synchronized right now.')
+    }
+
+    throw new Error(
+      getFirebaseServiceErrorMessage(
+        error,
+        text(error?.message) || 'Unable to synchronize the workspace directory right now.',
+      ),
+    )
+  }
+}
+
 export const signInAccount = async ({ email, password }) => {
   const normalizedEmail = normalizeEmail(email)
+
+  await configureSignInPersistence()
 
   let credential
   try {
     credential = await signInWithEmailAndPassword(auth, normalizedEmail, String(password || ''))
   } catch (error) {
+    const code = text(error?.code)
+
+    if (
+      code === 'auth/invalid-credential'
+      || code === 'auth/invalid-login-credentials'
+      || code === 'auth/wrong-password'
+    ) {
+      try {
+        const signInMethods = await fetchSignInMethodsForEmail(auth, normalizedEmail)
+        throw new Error(Array.isArray(signInMethods) && signInMethods.length ? 'Incorrect password.' : 'Email not found.')
+      } catch (lookupError) {
+        if (lookupError instanceof Error && lookupError.message) {
+          throw lookupError
+        }
+      }
+    }
+
+    if (code === 'auth/user-not-found') {
+      throw new Error('Email not found.')
+    }
+
     throw new Error(toFirebaseErrorMessage(error, 'login'))
   }
 
@@ -724,13 +1300,13 @@ export const signInAccount = async ({ email, password }) => {
   } catch (error) {
     await signOut(auth).catch(() => {})
     throw new Error(
-      getFirebaseServiceErrorMessage(error, 'Unable to load your account details from Cloud Firestore.'),
+      getFirebaseServiceErrorMessage(error, 'Unable to load your account details right now.'),
     )
   }
 
   if (!profile) {
     await signOut(auth).catch(() => {})
-    throw new Error('No account was found for this email address.')
+    throw new Error('Email not found.')
   }
 
   if (isApprovalTrackedRole(profile.role) && text(profile.approval_status) !== 'approved') {
@@ -739,10 +1315,34 @@ export const signInAccount = async ({ email, password }) => {
   }
 
   const storedUser = await persistAuthSession(profile, credential.user)
+  await recordSystemActivity({
+    action: 'auth.login',
+    actionLabel: 'User signed in',
+    description: `${storedUser.name || storedUser.email || 'User'} signed in.`,
+    targetType: 'user',
+    targetId: storedUser.id,
+    targetName: storedUser.name,
+    targetEmail: storedUser.email,
+    metadata: {
+      role: storedUser.role,
+      approval_status: storedUser.approval_status,
+    },
+  }, storedUser)
   return {
-    token: localStorage.getItem('authToken') || '',
+    token: getStoredAuthToken() || '',
     user: storedUser,
   }
+}
+
+export const setStoredAuthUser = (user) => {
+  if (!user) {
+    writeAuthStorageValue(AUTH_USER_STORAGE_KEY, null)
+    return null
+  }
+
+  const serializedUser = JSON.stringify(user)
+  writeAuthStorageValue(AUTH_USER_STORAGE_KEY, serializedUser)
+  return user
 }
 
 const buildAdminCreatedApplicantProfile = ({ uid, createdAt, form }) =>
@@ -782,11 +1382,13 @@ const buildAdminCreatedApplicantProfile = ({ uid, createdAt, form }) =>
       is_new_employee: form.isNewEmployee === true,
       preferred_language: '',
       pwd_id_number: '',
-      pwd_id_ocr_status: 'pending',
-      pwd_id_ocr_message: 'Account created by admin. Supporting files are still empty.',
+      pwd_id_ocr_status: form.pwd_id_front_file_path || form.pwd_id_back_file_path ? 'uploaded' : 'pending',
+      pwd_id_ocr_message: form.pwd_id_front_file_path || form.pwd_id_back_file_path
+        ? 'Account created by admin with uploaded PWD ID files.'
+        : 'Account created by admin. Supporting files are still empty.',
       profile_image_path: '',
-      pwd_id_front_file_path: '',
-      pwd_id_back_file_path: '',
+      pwd_id_front_file_path: text(form.pwd_id_front_file_path),
+      pwd_id_back_file_path: text(form.pwd_id_back_file_path),
       resume_file_path: '',
       submitted_at: createdAt,
       created_at: createdAt,
@@ -819,12 +1421,14 @@ const buildAdminCreatedEmployerProfile = ({ uid, createdAt, form }) =>
     company_verification_document_3_path: '',
   })
 
-const createTemporaryAdminAuth = () => {
+const createTemporaryAdminAuth = async () => {
   const appName = `admin-user-create-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
   const tempApp = initializeApp(app.options, appName)
+  const tempAuth = getAuth(tempApp)
+  await setPersistence(tempAuth, inMemoryPersistence)
   return {
     tempApp,
-    tempAuth: getAuth(tempApp),
+    tempAuth,
   }
 }
 
@@ -832,6 +1436,8 @@ export const createAdminManagedAccount = async (payload) => {
   const accountType = text(payload?.accountType).toLowerCase()
   const email = normalizeEmail(payload?.email)
   const password = String(payload?.password || '')
+  const pwdIdFrontFile = payload?.pwdIdFrontFile instanceof File ? payload.pwdIdFrontFile : null
+  const pwdIdBackFile = payload?.pwdIdBackFile instanceof File ? payload.pwdIdBackFile : null
 
   if (!email) throw new Error('The email field is required.')
   if (!password.trim()) throw new Error('The password field is required.')
@@ -859,19 +1465,62 @@ export const createAdminManagedAccount = async (payload) => {
     throw new Error('Unsupported admin account type.')
   }
 
-  const { tempApp, tempAuth } = createTemporaryAdminAuth()
+  const { tempApp, tempAuth } = await createTemporaryAdminAuth()
   let accountCreated = false
+  let uploadedPaths = []
 
   try {
     const credential = await createUserWithEmailAndPassword(tempAuth, email, password)
     accountCreated = true
     const createdAt = nowIso()
-    const profile =
+    let pwdIdFrontUrl = ''
+    let pwdIdBackUrl = ''
+
+    if (accountType === 'applicant') {
+      const uploadAndTrack = async (path, file) => {
+        const uploaded = await uploadStorageFile({ path, file })
+        uploadedPaths.push(uploaded.path)
+        return uploaded.url
+      }
+
+      try {
+        pwdIdFrontUrl = pwdIdFrontFile
+          ? await uploadAndTrack(
+              `users/${credential.user.uid}/applicant/pwd-id/front/admin-${Date.now()}-${safeFileName(pwdIdFrontFile.name)}`,
+              pwdIdFrontFile,
+            )
+          : ''
+        pwdIdBackUrl = pwdIdBackFile
+          ? await uploadAndTrack(
+              `users/${credential.user.uid}/applicant/pwd-id/back/admin-${Date.now()}-${safeFileName(pwdIdBackFile.name)}`,
+              pwdIdBackFile,
+            )
+          : ''
+      } catch (uploadError) {
+        await deleteUploadedFiles(uploadedPaths)
+        uploadedPaths = []
+        try {
+          await credential.user.delete()
+          accountCreated = false
+        } catch {
+          // Ignore cleanup failures and surface upload error instead.
+        }
+        throw new Error(
+          getFirebaseServiceErrorMessage(uploadError, 'Unable to upload the PWD ID files right now.'),
+        )
+      }
+    }
+
+    let profile =
       accountType === 'applicant'
         ? buildAdminCreatedApplicantProfile({
             uid: credential.user.uid,
             createdAt,
-            form: payload,
+            form: {
+              ...payload,
+              pwd_id_front_file_path: pwdIdFrontUrl,
+              pwd_id_back_file_path: pwdIdBackUrl,
+            },
           })
         : buildAdminCreatedEmployerProfile({
             uid: credential.user.uid,
@@ -880,8 +1529,9 @@ export const createAdminManagedAccount = async (payload) => {
           })
 
     try {
-      await writeProfileDocuments(profile)
+      profile = await writeProfileDocuments(profile)
     } catch (firestoreError) {
+      await deleteUploadedFiles(uploadedPaths).catch(() => {})
       try {
         await credential.user.delete()
         accountCreated = false
@@ -893,8 +1543,23 @@ export const createAdminManagedAccount = async (payload) => {
       )
     }
 
+    const storedUser = mapProfileToStoredUser(profile)
+    await recordSystemActivity({
+      action: 'account.create',
+      actionLabel: 'Admin created account',
+      description: `${storedUser.name || storedUser.email || 'User'} account created by admin.`,
+      targetType: storedUser.role || accountType,
+      targetId: storedUser.id,
+      targetName: storedUser.name,
+      targetEmail: storedUser.email,
+      metadata: {
+        created_by: 'admin',
+        account_type: accountType,
+      },
+    })
+
     return {
-      user: mapProfileToStoredUser(profile),
+      user: storedUser,
     }
   } catch (error) {
     if (error instanceof Error && error.message.startsWith('Unable to save the new user')) {
@@ -972,7 +1637,7 @@ export const registerAccount = async (formData, options = {}) => {
     })
     uploadedPaths = uploadedFiles.uploadedPaths
 
-    const profile = stripUndefined({
+    let profile = stripUndefined({
       id: credential.user.uid,
       uid: credential.user.uid,
       email,
@@ -1018,7 +1683,7 @@ export const registerAccount = async (formData, options = {}) => {
               pwd_id_ocr_status: text(formData.get('pwdIdOcrStatus')) || 'pending',
               pwd_id_ocr_message:
                 text(formData.get('pwdIdOcrMessage'))
-                || 'Profile and verification files uploaded to Firebase successfully.',
+                || 'Profile and verification files uploaded successfully.',
               profile_image_path: uploadedFiles.profileImageUrl || '',
               pwd_id_front_file_path: uploadedFiles.pwdIdFrontUrl || '',
               pwd_id_back_file_path: uploadedFiles.pwdIdBackUrl || '',
@@ -1029,17 +1694,31 @@ export const registerAccount = async (formData, options = {}) => {
           : undefined,
     })
 
-    await writeProfileDocuments(profile)
+    profile = await writeProfileDocuments(profile)
     profileWritten = true
 
     await signOut(auth).catch(() => {})
     clearAuthSession()
 
+    const storedUser = mapProfileToStoredUser(profile)
+    await recordSystemActivity({
+      action: 'account.register',
+      actionLabel: 'User registered',
+      description: `${storedUser.name || storedUser.email || 'User'} completed registration.`,
+      targetType: storedUser.role,
+      targetId: storedUser.id,
+      targetName: storedUser.name,
+      targetEmail: storedUser.email,
+      metadata: {
+        otp_verified: otpVerified,
+      },
+    }, storedUser)
+
     return {
       otpRequired: false,
       otpSent: false,
       email,
-      user: mapProfileToStoredUser(profile),
+      user: storedUser,
     }
   } catch (error) {
     await deleteUploadedFiles(uploadedPaths)
@@ -1072,6 +1751,157 @@ export const completeVerifiedEmployerRegistration = async (formData) =>
 export const completeVerifiedApplicantRegistration = completeVerifiedEmployerRegistration
 
 export const completeVerifiedRegistration = completeVerifiedEmployerRegistration
+
+export const createBusinessWorkspaceUserAccount = async (payload) => {
+  const fullName = text(payload?.fullName)
+  const email = normalizeEmail(payload?.email)
+  const password = String(payload?.password || '')
+  const roleId = text(payload?.roleId || payload?.permissionRoleId)
+
+  if (!fullName || !email || !password.trim() || !roleId) {
+    throw new Error('Please complete the full name, email, password, and assigned role fields.')
+  }
+
+  try {
+    await waitForAuthReady()
+    const createBusinessWorkspaceUser = httpsCallable(cloudFunctions, 'createBusinessWorkspaceUser')
+    const result = await createBusinessWorkspaceUser({
+      ...payload,
+      fullName,
+      email,
+      password,
+      roleId,
+    })
+    const createdUser = result?.data?.user && typeof result.data.user === 'object'
+      ? result.data.user
+      : null
+
+    if (!createdUser) {
+      throw new Error('The workspace user was created, but no profile data was returned.')
+    }
+
+    return {
+      user: mapProfileToStoredUser(createdUser),
+    }
+  } catch (error) {
+    const code = text(error?.code).toLowerCase()
+
+    if (error instanceof Error && error.message.startsWith('Please complete')) {
+      throw error
+    }
+
+    if (error instanceof Error && error.message.startsWith('The workspace user was created')) {
+      throw error
+    }
+
+    if (code === 'functions/not-found') {
+      throw new Error(
+        'The createBusinessWorkspaceUser Firebase function is not deployed yet. Deploy your Functions first, then try creating the user again.',
+      )
+    }
+
+    if (code === 'functions/unauthenticated') {
+      throw new Error('Sign in again before creating a workspace user.')
+    }
+
+    if (code === 'functions/permission-denied') {
+      throw new Error(text(error?.message) || 'Your account is not allowed to create workspace users.')
+    }
+
+    if (code === 'functions/already-exists') {
+      throw new Error('This email address already has an account.')
+    }
+
+    if (code === 'functions/invalid-argument' || code === 'functions/failed-precondition') {
+      throw new Error(text(error?.message) || 'Please review the workspace user details and try again.')
+    }
+
+    if (code === 'functions/internal' || code === 'internal') {
+      throw new Error('The workspace user could not be created right now. Check the deployed function logs, then try again.')
+    }
+
+    throw new Error(
+      getFirebaseServiceErrorMessage(
+        error,
+        text(error?.message) || 'Unable to create the workspace user right now.',
+      ),
+    )
+  }
+}
+
+export const saveBusinessWorkspacePermissions = async (payload = {}) => {
+  const roles = Array.isArray(payload?.roles) ? payload.roles : []
+  const selectedRoleId = text(payload?.selectedRoleId)
+
+  if (!roles.length) {
+    throw new Error('Create at least one workspace permission role before saving.')
+  }
+
+  try {
+    await waitForAuthReady()
+    const saveWorkspacePermissions = httpsCallable(cloudFunctions, 'saveBusinessWorkspacePermissions')
+    const result = await saveWorkspacePermissions({
+      roles,
+      selectedRoleId,
+    })
+
+    return {
+      saved: result?.data?.saved === true,
+      selectedRoleId: text(result?.data?.selectedRoleId || selectedRoleId),
+      roles: Array.isArray(result?.data?.roles)
+        ? result.data.roles.map((role) =>
+            normalizeWorkspacePermissionRoleSnapshot({
+              roleId: role?.id,
+              permissionRoleId: role?.id,
+              permissionRoleName: role?.name,
+              permissionRoleSnapshot: role,
+            })).filter(Boolean)
+        : roles.map((role) =>
+            normalizeWorkspacePermissionRoleSnapshot({
+              roleId: role?.id,
+              permissionRoleId: role?.id,
+              permissionRoleName: role?.name,
+              permissionRoleSnapshot: role,
+            })).filter(Boolean),
+      updatedWorkspaceUserCount: Number(result?.data?.updatedWorkspaceUserCount || 0),
+    }
+  } catch (error) {
+    const code = text(error?.code).toLowerCase()
+
+    if (error instanceof Error && error.message.startsWith('Create at least one')) {
+      throw error
+    }
+
+    if (code === 'functions/not-found') {
+      throw new Error(
+        'The saveBusinessWorkspacePermissions Firebase function is not deployed yet. Deploy your Functions first, then try saving permissions again.',
+      )
+    }
+
+    if (code === 'functions/unauthenticated') {
+      throw new Error('Sign in again before saving workspace permissions.')
+    }
+
+    if (code === 'functions/permission-denied') {
+      throw new Error(text(error?.message) || 'Your account is not allowed to manage workspace permissions.')
+    }
+
+    if (code === 'functions/invalid-argument' || code === 'functions/failed-precondition') {
+      throw new Error(text(error?.message) || 'Review the workspace permission roles, then try saving again.')
+    }
+
+    if (code === 'functions/internal' || code === 'internal') {
+      throw new Error('Workspace permissions could not be saved right now. Check the deployed function logs, then try again.')
+    }
+
+    throw new Error(
+      getFirebaseServiceErrorMessage(
+        error,
+        text(error?.message) || 'Unable to save workspace permissions right now.',
+      ),
+    )
+  }
+}
 
 export const getAccountApprovalStatus = async (email) => {
   const normalizedEmail = normalizeEmail(email)
@@ -1220,7 +2050,19 @@ export const subscribeToAdminProfiles = (handleNext, handleError) => {
       profileMap.set(profile.id, profile)
     })
 
-    handleNext(mapProfilesToAdminCollections([...profileMap.values()]))
+    const rawProfiles = [...profileMap.values()]
+    const nextProfiles = rawProfiles.map(withResolvedProfilePublicId)
+    const missingPublicIdProfiles = rawProfiles.filter(
+      (profile) => ACCOUNT_PUBLIC_ID_CONFIG[text(profile?.role)] && !text(profile?.public_id),
+    )
+
+    if (missingPublicIdProfiles.length) {
+      Promise.allSettled(
+        missingPublicIdProfiles.map((profile) => persistMissingProfilePublicId(profile)),
+      ).catch(() => {})
+    }
+
+    handleNext(mapProfilesToAdminCollections(nextProfiles))
   }
 
   waitForAuthReady()
@@ -1304,6 +2146,39 @@ export const subscribeToDeletedUserHistory = (handleNext, handleError) => {
   }
 }
 
+export const subscribeToActivityLogs = (handleNext, handleError) => {
+  let isClosed = false
+  let stopSnapshot = () => {}
+
+  waitForAuthReady()
+    .then(() => {
+      if (isClosed) return
+
+      stopSnapshot = onSnapshot(
+        query(collection(db, ACTIVITY_LOGS_COLLECTION), orderBy('created_at_server', 'desc'), limit(50)),
+        (snapshot) => {
+          handleNext(
+            snapshot.docs.map((entry) => normalizeActivityLogRecord({
+              id: entry.id,
+              ...entry.data(),
+            })),
+          )
+        },
+        (error) => {
+          if (typeof handleError === 'function') handleError(error)
+        },
+      )
+    })
+    .catch((error) => {
+      if (!isClosed && typeof handleError === 'function') handleError(error)
+    })
+
+  return () => {
+    isClosed = true
+    stopSnapshot()
+  }
+}
+
 export const updateApplicantApprovalStatus = async (applicantId, payload) => {
   await waitForAuthReady()
   const nextStatus = text(payload?.status).toLowerCase() || 'pending'
@@ -1330,8 +2205,24 @@ export const updateApplicantApprovalStatus = async (applicantId, payload) => {
 
   const storedUser = getStoredAuthUser()
   if (storedUser?.id === applicantId) {
-    localStorage.setItem('authUser', JSON.stringify(mapProfileToStoredUser(nextProfile)))
+    setStoredAuthUser(mapProfileToStoredUser(nextProfile))
   }
+
+  await recordSystemActivity({
+    action: 'account.applicant.approval',
+    actionLabel: 'Applicant status updated',
+    description: `${text(nextProfile.name) || 'Applicant'} status changed to ${nextStatus}.`,
+    targetType: 'applicant',
+    targetId: applicantId,
+    targetName: text(nextProfile.name),
+    targetEmail: nextProfile.email,
+    metadata: {
+      approval_status: nextStatus,
+      rejection_reason: updates.rejection_reason,
+      ban_reason: updates.ban_reason,
+      ban_duration: updates.ban_duration,
+    },
+  })
 
   return toApplicantRecord(nextProfile)
 }
@@ -1357,8 +2248,18 @@ export const updateApplicantAdminDetails = async (applicantId, payload = {}) => 
 
   const storedUser = getStoredAuthUser()
   if (storedUser?.id === applicantId) {
-    localStorage.setItem('authUser', JSON.stringify(mapProfileToStoredUser(nextProfile)))
+    setStoredAuthUser(mapProfileToStoredUser(nextProfile))
   }
+
+  await recordSystemActivity({
+    action: 'account.applicant.update',
+    actionLabel: 'Applicant details updated',
+    description: `${text(nextProfile.name) || 'Applicant'} details were updated by admin.`,
+    targetType: 'applicant',
+    targetId: applicantId,
+    targetName: text(nextProfile.name),
+    targetEmail: nextProfile.email,
+  })
 
   return toApplicantRecord(nextProfile)
 }
@@ -1385,6 +2286,16 @@ export const updateApplicantSortOrders = async (orderedApplicantIds = []) => {
   })
 
   await batch.commit()
+
+  await recordSystemActivity({
+    action: 'account.applicant.sort',
+    actionLabel: 'Applicant order updated',
+    description: `${applicantIds.length} applicant sort order entries updated.`,
+    targetType: 'applicant',
+    metadata: {
+      applicant_ids: applicantIds,
+    },
+  })
 }
 
 export const updateEmployerApprovalStatus = async (employerId, payload) => {
@@ -1402,8 +2313,22 @@ export const updateEmployerApprovalStatus = async (employerId, payload) => {
 
   const storedUser = getStoredAuthUser()
   if (storedUser?.id === employerId) {
-    localStorage.setItem('authUser', JSON.stringify(mapProfileToStoredUser(profile)))
+    setStoredAuthUser(mapProfileToStoredUser(profile))
   }
+
+  await recordSystemActivity({
+    action: 'account.employer.approval',
+    actionLabel: 'Business status updated',
+    description: `${text(profile.name) || 'Business'} status changed to ${nextStatus}.`,
+    targetType: 'employer',
+    targetId: employerId,
+    targetName: text(profile.name),
+    targetEmail: profile.email,
+    metadata: {
+      approval_status: nextStatus,
+      rejection_reason: text(payload?.rejectionReason),
+    },
+  })
 
   return toEmployerRecord(profile)
 }
@@ -1421,8 +2346,18 @@ export const updateEmployerAdminDetails = async (employerId, payload = {}) => {
 
   const storedUser = getStoredAuthUser()
   if (storedUser?.id === employerId) {
-    localStorage.setItem('authUser', JSON.stringify(mapProfileToStoredUser(profile)))
+    setStoredAuthUser(mapProfileToStoredUser(profile))
   }
+
+  await recordSystemActivity({
+    action: 'account.employer.update',
+    actionLabel: 'Business details updated',
+    description: `${text(profile.name) || 'Business'} details were updated by admin.`,
+    targetType: 'employer',
+    targetId: employerId,
+    targetName: text(profile.name),
+    targetEmail: profile.email,
+  })
 
   return toEmployerRecord(profile)
 }
@@ -1449,6 +2384,16 @@ export const updateEmployerSortOrders = async (orderedEmployerIds = []) => {
   })
 
   await batch.commit()
+
+  await recordSystemActivity({
+    action: 'account.employer.sort',
+    actionLabel: 'Business order updated',
+    description: `${employerIds.length} business sort order entries updated.`,
+    targetType: 'employer',
+    metadata: {
+      employer_ids: employerIds,
+    },
+  })
 }
 
 export const deleteApplicantAccountRecord = async (applicantId) => {
@@ -1459,15 +2404,22 @@ export const deleteApplicantAccountRecord = async (applicantId) => {
       uid: applicantId,
       role: 'applicant',
     })
+    await recordSystemActivity({
+      action: 'account.applicant.delete',
+      actionLabel: 'Applicant account deleted',
+      description: `Applicant account ${applicantId} was deleted.`,
+      targetType: 'applicant',
+      targetId: applicantId,
+    })
   } catch (error) {
     const code = text(error?.code).toLowerCase()
 
     if (code === 'functions/not-found') {
-      throw new Error('The deleteManagedAccount Firebase function is not deployed yet. Deploy your Functions first, then try deleting again.')
+      throw new Error('Delete service is not available yet. Please try again later.')
     }
 
     if (code === 'functions/unauthenticated') {
-      throw new Error('Your Firebase admin session is not active. Sign in again, then retry deleting this account.')
+      throw new Error('Your session has expired. Sign in again, then retry deleting this account.')
     }
 
     if (code === 'functions/permission-denied') {
@@ -1491,15 +2443,22 @@ export const deleteEmployerAccountRecord = async (employerId) => {
       uid: employerId,
       role: 'employer',
     })
+    await recordSystemActivity({
+      action: 'account.employer.delete',
+      actionLabel: 'Business account deleted',
+      description: `Business account ${employerId} was deleted.`,
+      targetType: 'employer',
+      targetId: employerId,
+    })
   } catch (error) {
     const code = text(error?.code).toLowerCase()
 
     if (code === 'functions/not-found') {
-      throw new Error('The deleteManagedAccount Firebase function is not deployed yet. Deploy your Functions first, then try deleting again.')
+      throw new Error('Delete service is not available yet. Please try again later.')
     }
 
     if (code === 'functions/unauthenticated') {
-      throw new Error('Your Firebase admin session is not active. Sign in again, then retry deleting this account.')
+      throw new Error('Your session has expired. Sign in again, then retry deleting this account.')
     }
 
     if (code === 'functions/permission-denied') {
@@ -1517,9 +2476,84 @@ export const deleteEmployerAccountRecord = async (employerId) => {
 
 export const updateDeletedUserArchiveState = async (historyId, archived) => {
   await waitForAuthReady()
-  await updateDoc(getDeletedUserHistoryDocRef(historyId), {
-    archived: archived === true,
-  })
+  const updateDeletedUserHistoryArchiveState = httpsCallable(cloudFunctions, 'updateDeletedUserHistoryArchiveState')
+
+  try {
+    await updateDeletedUserHistoryArchiveState({
+      uid: historyId,
+      archived: archived === true,
+    })
+    await recordSystemActivity({
+      action: archived === true ? 'history.archive' : 'history.unarchive',
+      actionLabel: archived === true ? 'Deleted history archived' : 'Deleted history restored to active list',
+      description: `Deleted user history ${historyId} archive state updated.`,
+      targetType: 'deleted_user_history',
+      targetId: historyId,
+      metadata: {
+        archived: archived === true,
+      },
+    })
+  } catch (error) {
+    const code = text(error?.code).toLowerCase()
+
+    if (code === 'functions/not-found') {
+      throw new Error('Archive service is not available yet. Please try again later.')
+    }
+
+    if (code === 'functions/unauthenticated') {
+      throw new Error('Your session has expired. Sign in again, then retry updating this history record.')
+    }
+
+    if (code === 'functions/permission-denied') {
+      throw new Error('Only admin accounts can update deleted history records.')
+    }
+
+    throw new Error(
+      getFirebaseServiceErrorMessage(
+        error,
+        text(error?.message) || 'Unable to update the archive state right now.',
+      ),
+    )
+  }
+}
+
+export const deleteDeletedUserHistoryRecord = async (historyId) => {
+  await waitForAuthReady()
+  const deleteDeletedUserHistoryRecordCallable = httpsCallable(cloudFunctions, 'deleteDeletedUserHistoryRecord')
+
+  try {
+    await deleteDeletedUserHistoryRecordCallable({
+      uid: historyId,
+    })
+    await recordSystemActivity({
+      action: 'history.delete',
+      actionLabel: 'Deleted history removed',
+      description: `Deleted user history ${historyId} was permanently removed.`,
+      targetType: 'deleted_user_history',
+      targetId: historyId,
+    })
+  } catch (error) {
+    const code = text(error?.code).toLowerCase()
+
+    if (code === 'functions/not-found') {
+      throw new Error('Delete service is not available yet. Please try again later.')
+    }
+
+    if (code === 'functions/unauthenticated') {
+      throw new Error('Your session has expired. Sign in again, then retry deleting this history record.')
+    }
+
+    if (code === 'functions/permission-denied') {
+      throw new Error('Only admin accounts can delete deleted history records.')
+    }
+
+    throw new Error(
+      getFirebaseServiceErrorMessage(
+        error,
+        text(error?.message) || 'Unable to delete this history record right now.',
+      ),
+    )
+  }
 }
 
 export const restoreDeletedUserHistoryRecord = async (historyId) => {
@@ -1530,15 +2564,22 @@ export const restoreDeletedUserHistoryRecord = async (historyId) => {
     await restoreDeletedManagedAccount({
       uid: historyId,
     })
+    await recordSystemActivity({
+      action: 'account.restore',
+      actionLabel: 'Deleted account restored',
+      description: `Deleted user ${historyId} was restored.`,
+      targetType: 'deleted_user_history',
+      targetId: historyId,
+    })
   } catch (error) {
     const code = text(error?.code).toLowerCase()
 
     if (code === 'functions/not-found') {
-      throw new Error('The restoreDeletedManagedAccount Firebase function is not deployed yet. Deploy your Functions first, then try restoring again.')
+      throw new Error('Restore service is not available yet. Please try again later.')
     }
 
     if (code === 'functions/unauthenticated') {
-      throw new Error('Your Firebase admin session is not active. Sign in again, then retry restoring this user.')
+      throw new Error('Your session has expired. Sign in again, then retry restoring this user.')
     }
 
     if (code === 'functions/permission-denied') {

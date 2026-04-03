@@ -1,9 +1,14 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
+import { collection, getDocs } from 'firebase/firestore'
 import ApplicantNavbar from '@/modules/Applicant/applicant_navbar.vue'
+import ApplicantFindJobs from '@/modules/Applicant/applicant_findjobs.vue'
 import ApplicantSidebar from '@/modules/Applicant/applicant_sidebar.vue'
 import { clearAuthSession, getApplicantApprovalStatus, getStoredAuthUser } from '@/lib/auth'
+import { db } from '@/firebase'
+import { getPublicJobs } from '@/lib/jobs'
+import { mediaUrl } from '@/lib/media'
 
 const router = useRouter()
 const activeSection = ref('overview')
@@ -16,6 +21,22 @@ const APPLICANT_ENTRY_TRANSITION_KEY = 'applicantDashboardEntryTransition'
 const APPLICANT_WELCOME_TOAST_KEY = 'applicantWelcomeToastName'
 const LOGOUT_TOAST_KEY = 'showLoggedOutToast'
 const welcomeToastName = ref('')
+const jobsLoading = ref(true)
+const publicJobs = ref([])
+const selectedFindJobId = ref('')
+const findJobsQuery = ref('')
+const activeJobSuggestion = ref('')
+const viewedApplicantJobIds = ref([])
+const APPLICANT_VIEWED_JOB_POSTS_STORAGE_KEY = 'applicantViewedJobPosts'
+const APPLICATION_COLLECTION_CANDIDATES = ['applications', 'job_applications', 'applicant_applications']
+const applicantApplicationStats = ref({
+  applied: 0,
+  pending: 0,
+  interview: 0,
+  accepted: 0,
+  rejected: 0,
+})
+const applicantApplicationRecords = ref([])
 let banPollId
 let dashboardEntryTimerId
 let welcomeToastTimerId
@@ -38,7 +59,8 @@ const openUpgradePlan = () => {
 
 const sidebarItems = [
   { id: 'overview', label: 'Dashboard', icon: 'bi bi-grid' },
-  { id: 'find-jobs', label: 'Find Job', icon: 'bi bi-search' },
+  { id: 'messages', label: 'Messages', icon: 'bi bi-chat-dots' },
+  { id: 'find-jobs', label: 'Find Jobs', icon: 'bi bi-search' },
   { id: 'applications', label: 'My Applications', icon: 'bi bi-file-earmark-text' },
   { id: 'interviews', label: 'Interviews', icon: 'bi bi-calendar-check' },
 ]
@@ -82,27 +104,18 @@ const applicantAddress = computed(() => {
   return `${barangay}, ${city}, ${province}`
 })
 const applicantEmploymentStatus = computed(() => 'Actively Looking')
-const applicantWorkSetup = computed(() => 'Remote / Hybrid')
-const applicantAssistiveNeeds = computed(() => 'Screen magnifier support, flexible workstation access')
-const profileCompletion = computed(() => {
-  const profile = registration.value || {}
-  const checklist = [
-    profile.first_name,
-    profile.last_name,
-    profile.disability_type,
-    profile.address_city,
-    profile.address_barangay,
-    profile.preferred_language,
-    profile.contact_number,
-  ]
-  const completed = checklist.filter((item) => String(item || '').trim()).length
-  return Math.max(40, Math.min(100, Math.round((completed / checklist.length) * 100)))
-})
+const applicantContactNumber = computed(() => registration.value?.contact_number || 'Not set')
 const applicationSummary = computed(() => [
-  { id: 'applied', label: 'Total Applied Jobs', value: 18, icon: 'bi bi-send-check', tone: 'navy' },
-  { id: 'pending', label: 'Pending Applications', value: 6, icon: 'bi bi-hourglass-split', tone: 'amber' },
-  { id: 'interview', label: 'For Interview', value: 3, icon: 'bi bi-calendar2-check', tone: 'green' },
-  { id: 'result', label: 'Rejected / Accepted', value: '4 / 5', icon: 'bi bi-clipboard-data', tone: 'slate' },
+  { id: 'applied', label: 'Total Applied Jobs', value: applicantApplicationStats.value.applied, icon: 'bi bi-send-check', tone: 'navy' },
+  { id: 'pending', label: 'Pending Applications', value: applicantApplicationStats.value.pending, icon: 'bi bi-hourglass-split', tone: 'amber' },
+  { id: 'interview', label: 'For Interview', value: applicantApplicationStats.value.interview, icon: 'bi bi-calendar2-check', tone: 'green' },
+  {
+    id: 'result',
+    label: 'Rejected / Accepted',
+    value: `${applicantApplicationStats.value.rejected} / ${applicantApplicationStats.value.accepted}`,
+    icon: 'bi bi-clipboard-data',
+    tone: 'slate',
+  },
 ])
 const recommendedJobs = computed(() => [
   {
@@ -224,6 +237,357 @@ const messagesPreview = computed(() => ({
   ],
 }))
 
+const normalizeMediaUrl = (value) => {
+  const raw = String(value || '').trim()
+  if (!raw) return ''
+  return mediaUrl(raw)
+}
+
+const toStringList = (value, splitBy) => {
+  if (Array.isArray(value)) return value.map((item) => String(item || '').trim()).filter(Boolean)
+  const raw = String(value || '').trim()
+  if (!raw) return []
+  return raw.split(splitBy || /\r?\n/).map((item) => String(item || '').trim()).filter(Boolean)
+}
+
+const getCompanyInitials = (name) => {
+  const words = String(name || '').trim().split(/\s+/).filter(Boolean).slice(0, 2)
+  if (!words.length) return 'CO'
+  return words.map((word) => word.charAt(0).toUpperCase()).join('')
+}
+
+const isRecentJobPost = (createdAtMs) => {
+  if (!Number.isFinite(createdAtMs) || createdAtMs <= 0) return false
+  return Date.now() - createdAtMs <= 3 * 24 * 60 * 60 * 1000
+}
+
+const mapJobRecordToApplicantJob = (raw) => {
+  const id = String(raw?.id || '').trim()
+  const title = String(raw?.title || '').trim()
+  if (!id || !title) return null
+
+  const status = String(raw?.status || 'open').trim().toLowerCase()
+  if (status === 'closed') return null
+
+  const createdAtRaw = String(raw?.createdAt || raw?.created_at || '').trim()
+  const createdAtMs = createdAtRaw ? Date.parse(createdAtRaw) : 0
+  const companyName = String(raw?.companyName || raw?.company || raw?.department || 'Company').trim()
+
+  return {
+    id,
+    title,
+    companyName,
+    companyInitials: getCompanyInitials(companyName),
+    logoUrl: normalizeMediaUrl(raw?.logoUrl || raw?.profileImageUrl || ''),
+    location: String(raw?.location || 'Not specified').trim(),
+    category: String(raw?.category || 'General').trim(),
+    type: String(raw?.type || 'Open').trim(),
+    description: String(raw?.description || 'No description provided.').trim(),
+    setup: String(raw?.setup || raw?.type || 'On-site').trim(),
+    vacancies: Math.max(1, Number(raw?.vacancies || 1) || 1),
+    salary: String(raw?.salary || 'Negotiable').trim(),
+    disabilityFit: String(raw?.disabilityType || raw?.disability || 'PWD-friendly').trim(),
+    qualifications: toStringList(raw?.qualifications),
+    responsibilities: toStringList(raw?.responsibilities),
+    languages: toStringList(raw?.languages ?? raw?.language, ','),
+    preferredAgeRange: String(raw?.preferredAgeRange || raw?.preferred_age_range || 'Not specified').trim(),
+    isNew: isRecentJobPost(createdAtMs),
+    postedDate:
+      Number.isFinite(createdAtMs) && createdAtMs > 0
+        ? new Date(createdAtMs).toLocaleDateString('en-US', { month: 'short', day: '2-digit', year: 'numeric' })
+        : new Date().toLocaleDateString('en-US', { month: 'short', day: '2-digit', year: 'numeric' }),
+  }
+}
+
+const applicantJobSuggestions = computed(() => {
+  const suggestionSet = new Set()
+  const seeded = [
+    registration.value?.disability_type,
+    'Programmer',
+    'Software Engineer',
+    'Photographer',
+    'Digital Marketing',
+  ]
+
+  seeded.forEach((value) => {
+    const normalized = String(value || '').trim()
+    if (normalized) suggestionSet.add(normalized)
+  })
+
+  publicJobs.value.forEach((job) => {
+    ;[job.category, job.title].forEach((value) => {
+      const normalized = String(value || '').trim()
+      if (normalized) suggestionSet.add(normalized)
+    })
+  })
+
+  return [...suggestionSet].slice(0, 6)
+})
+const filteredApplicantJobs = computed(() => {
+  const normalizedQuery = String(findJobsQuery.value || activeJobSuggestion.value || '').trim().toLowerCase()
+  const rows = publicJobs.value.filter((job) => {
+    if (!normalizedQuery) return true
+    return [
+      job.title,
+      job.companyName,
+      job.category,
+      job.location,
+      job.type,
+      job.setup,
+      job.description,
+    ].some((value) => String(value || '').toLowerCase().includes(normalizedQuery))
+  })
+
+  return rows.slice(0, 12)
+})
+const selectedFindJob = computed(() => {
+  if (!selectedFindJobId.value) return null
+  return publicJobs.value.find((job) => job.id === selectedFindJobId.value) || null
+})
+
+const normalizeApplicationStatus = (record) =>
+  String(record?.status || record?.application_status || record?.interview_status || '')
+    .trim()
+    .toLowerCase()
+
+const formatApplicationStatusLabel = (record) => {
+  const normalizedStatus = normalizeApplicationStatus(record)
+  if (!normalizedStatus) return 'Pending'
+  if (normalizedStatus.includes('interview')) return 'Interview'
+  if (['accepted', 'hired', 'approved'].includes(normalizedStatus)) return 'Accepted'
+  if (['rejected', 'declined', 'denied'].includes(normalizedStatus)) return 'Rejected'
+  if (['submitted', 'applied', 'reviewing', 'in_review', 'shortlisted'].includes(normalizedStatus)) return 'Pending'
+  return normalizedStatus
+    .split(/[_\s-]+/)
+    .filter(Boolean)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(' ')
+}
+
+const formatApplicationStatusTone = (record) => {
+  const normalizedStatus = normalizeApplicationStatus(record)
+  if (normalizedStatus.includes('interview')) return 'info'
+  if (['accepted', 'hired', 'approved'].includes(normalizedStatus)) return 'success'
+  if (['rejected', 'declined', 'denied'].includes(normalizedStatus)) return 'danger'
+  return 'pending'
+}
+
+const getApplicationTimestamp = (record) => {
+  const raw = String(record?.applied_at || record?.appliedAt || record?.submitted_at || record?.created_at || record?.createdAt || '').trim()
+  const parsed = Date.parse(raw)
+  return Number.isFinite(parsed) ? parsed : 0
+}
+
+const formatApplicationDate = (record) => {
+  const timestamp = getApplicationTimestamp(record)
+  if (!timestamp) return 'Recently'
+  return new Date(timestamp).toLocaleDateString('en-US', { month: 'short', day: '2-digit', year: 'numeric' })
+}
+
+const mapApplicantApplicationRecord = (record) => {
+  const title = String(record?.job_title || record?.jobTitle || record?.title || record?.position || 'Applied Job').trim()
+  const company = String(
+    record?.company_name
+      || record?.companyName
+      || record?.employer_name
+      || record?.employerName
+      || record?.business_name
+      || record?.businessName
+      || record?.employer_profile?.company_name
+      || 'Company'
+  ).trim()
+
+  return {
+    id: String(record?.id || `${title}-${company}-${Date.now()}`),
+    title,
+    company,
+    location: String(record?.location || record?.job_location || record?.work_location || 'Location not specified').trim(),
+    submittedAtLabel: formatApplicationDate(record),
+    submittedAtValue: getApplicationTimestamp(record),
+    statusLabel: formatApplicationStatusLabel(record),
+    statusTone: formatApplicationStatusTone(record),
+    sourceLabel: String(record?._collectionName || 'application').trim(),
+  }
+}
+
+const isApplicantApplicationRecord = (record, applicantId, email) => {
+  const candidateValues = [
+    record?.applicant_id,
+    record?.applicantId,
+    record?.user_id,
+    record?.userId,
+    record?.owner_id,
+    record?.ownerId,
+    record?.uid,
+    record?.email,
+    record?.applicant_email,
+    record?.applicantEmail,
+    record?.user_email,
+    record?.userEmail,
+  ]
+    .map((value) => String(value || '').trim().toLowerCase())
+    .filter(Boolean)
+
+  if (applicantId && candidateValues.includes(applicantId)) return true
+  if (email && candidateValues.includes(email)) return true
+  return false
+}
+
+const summarizeApplicantApplications = (records) => {
+  const summary = {
+    applied: Array.isArray(records) ? records.length : 0,
+    pending: 0,
+    interview: 0,
+    accepted: 0,
+    rejected: 0,
+  }
+
+  ;(Array.isArray(records) ? records : []).forEach((record) => {
+    const normalizedStatus = normalizeApplicationStatus(record)
+    if (!normalizedStatus || ['pending', 'submitted', 'applied', 'reviewing', 'in_review', 'shortlisted'].includes(normalizedStatus)) {
+      summary.pending += 1
+      return
+    }
+
+    if (normalizedStatus.includes('interview')) {
+      summary.interview += 1
+      return
+    }
+
+    if (['accepted', 'hired', 'approved'].includes(normalizedStatus)) {
+      summary.accepted += 1
+      return
+    }
+
+    if (['rejected', 'declined', 'denied'].includes(normalizedStatus)) {
+      summary.rejected += 1
+      return
+    }
+
+    summary.pending += 1
+  })
+
+  return summary
+}
+
+const loadApplicantApplicationStats = async (user) => {
+  const applicantId = String(user?.id || user?.uid || '').trim().toLowerCase()
+  const email = String(user?.email || '').trim().toLowerCase()
+  if (!applicantId && !email) {
+    applicantApplicationStats.value = { applied: 0, pending: 0, interview: 0, accepted: 0, rejected: 0 }
+    applicantApplicationRecords.value = []
+    return
+  }
+
+  const matchedRecords = []
+  const seenRecordIds = new Set()
+
+  for (const collectionName of APPLICATION_COLLECTION_CANDIDATES) {
+    try {
+      const snapshot = await getDocs(collection(db, collectionName))
+      snapshot.docs.forEach((entry) => {
+        const record = { id: entry.id, _collectionName: collectionName, ...entry.data() }
+        if (!isApplicantApplicationRecord(record, applicantId, email)) return
+        const dedupeKey = `${collectionName}:${entry.id}`
+        if (seenRecordIds.has(dedupeKey)) return
+        seenRecordIds.add(dedupeKey)
+        matchedRecords.push(record)
+      })
+    } catch {
+      // Ignore missing collections or permission issues and continue checking the next source.
+    }
+  }
+
+  applicantApplicationStats.value = summarizeApplicantApplications(matchedRecords)
+  applicantApplicationRecords.value = matchedRecords
+    .map(mapApplicantApplicationRecord)
+    .sort((left, right) => right.submittedAtValue - left.submittedAtValue)
+}
+
+const loadApplicantJobs = async () => {
+  jobsLoading.value = true
+  try {
+    const rows = await getPublicJobs()
+    const mapped = (Array.isArray(rows) ? rows : []).map(mapJobRecordToApplicantJob).filter(Boolean)
+    publicJobs.value = mapped
+    if (selectedFindJobId.value && !mapped.some((job) => job.id === selectedFindJobId.value)) {
+      selectedFindJobId.value = ''
+    }
+  } catch {
+    publicJobs.value = []
+    selectedFindJobId.value = ''
+  } finally {
+    jobsLoading.value = false
+  }
+}
+
+const loadViewedApplicantJobs = () => {
+  try {
+    const raw = window.localStorage.getItem(APPLICANT_VIEWED_JOB_POSTS_STORAGE_KEY)
+    const parsed = JSON.parse(raw || '[]')
+    viewedApplicantJobIds.value = Array.isArray(parsed)
+      ? parsed.map((jobId) => String(jobId || '').trim()).filter(Boolean)
+      : []
+  } catch {
+    viewedApplicantJobIds.value = []
+  }
+}
+
+const persistViewedApplicantJobs = () => {
+  try {
+    window.localStorage.setItem(APPLICANT_VIEWED_JOB_POSTS_STORAGE_KEY, JSON.stringify(viewedApplicantJobIds.value))
+  } catch {
+    // Ignore storage failures and keep the current state in memory.
+  }
+}
+
+const hasViewedApplicantJob = (job) => {
+  const jobId = String(job?.id || '').trim()
+  if (!jobId) return false
+  return viewedApplicantJobIds.value.includes(jobId)
+}
+
+const shouldShowApplicantJobNewTag = (job) => Boolean(job?.isNew) && !hasViewedApplicantJob(job)
+
+const markApplicantJobViewed = (jobId) => {
+  const normalizedJobId = String(jobId || '').trim()
+  if (!normalizedJobId || viewedApplicantJobIds.value.includes(normalizedJobId)) return
+  viewedApplicantJobIds.value = [...viewedApplicantJobIds.value, normalizedJobId]
+  persistViewedApplicantJobs()
+}
+
+const selectFindJob = (jobId) => {
+  const normalizedJobId = String(jobId || '')
+  selectedFindJobId.value = normalizedJobId
+  markApplicantJobViewed(normalizedJobId)
+}
+
+const closeFindJob = () => {
+  selectedFindJobId.value = ''
+}
+
+const saveApplicantJob = (job) => {
+  const targetJob = job || selectedFindJob.value
+  if (!targetJob) return
+  window.alert(`${targetJob.companyName} saved.`)
+}
+
+const applyApplicantJob = (job) => {
+  const targetJob = job || selectedFindJob.value
+  if (!targetJob) return
+  window.alert(`Application sent for ${targetJob.title}.`)
+}
+
+const applyJobSuggestion = (value) => {
+  const normalized = String(value || '').trim()
+  activeJobSuggestion.value = normalized
+  findJobsQuery.value = normalized
+}
+
+const clearJobSuggestion = () => {
+  activeJobSuggestion.value = ''
+}
+
 const completeLogout = async () => {
   window.clearInterval(banPollId)
   banPollId = null
@@ -289,6 +653,9 @@ onMounted(() => {
   }
 
   authUser.value = user
+  loadViewedApplicantJobs()
+  void loadApplicantApplicationStats(user)
+  void loadApplicantJobs()
 
   const storedWelcomeName = String(sessionStorage.getItem(APPLICANT_WELCOME_TOAST_KEY) || '').trim()
   const shouldShowWelcomeToast = Boolean(storedWelcomeName)
@@ -314,6 +681,7 @@ onMounted(() => {
   void checkApplicantBanStatus()
   banPollId = window.setInterval(() => {
     void checkApplicantBanStatus()
+    void loadApplicantApplicationStats(authUser.value)
   }, 10000)
 })
 
@@ -399,12 +767,8 @@ onBeforeUnmount(() => {
       :active-section="activeSection"
       :sidebar-items="sidebarItems"
       :sidebar-settings-item="sidebarSettingsItem"
-      :applicant-name="applicantName"
-      :applicant-email="applicantEmail"
-      :applicant-initials="applicantInitials"
-      :profile-completion="profileCompletion"
       @select-section="activeSection = $event"
-      @logout="requestLogout"
+      @open-help-center="openHelpCenter"
     />
 
     <main class="applicant-main">
@@ -423,60 +787,10 @@ onBeforeUnmount(() => {
 
       <transition name="applicant-page" mode="out-in">
         <section v-if="activeSection === 'overview'" key="overview" class="applicant-grid">
-          <section class="applicant-hero">
-            <article class="applicant-banner applicant-banner--welcome">
-              <div class="applicant-banner__copy">
-                <p class="applicant-banner__eyebrow">Applicant Dashboard</p>
-                <h2>Welcome, {{ applicantName }}</h2>
-                <p>Track your opportunities, review your DSS-based job matches, and stay prepared for employer updates.</p>
-
-                <div class="applicant-banner__meta">
-                  <div class="applicant-info-chip">
-                    <span>Status</span>
-                    <strong>{{ applicantEmploymentStatus }}</strong>
-                  </div>
-                  <div class="applicant-info-chip">
-                    <span>Disability Category</span>
-                    <strong>{{ applicantDisability }}</strong>
-                  </div>
-                  <div class="applicant-info-chip">
-                    <span>Preferred Language</span>
-                    <strong>{{ applicantLanguage }}</strong>
-                  </div>
-                </div>
-              </div>
-            </article>
-
-            <article class="applicant-panel applicant-panel--profile">
-              <div class="applicant-panel__head applicant-panel__head--stack">
-                <div>
-                  <h3>Profile Completion</h3>
-                  <span>Complete your profile to improve job matching</span>
-                </div>
-              </div>
-
-              <div class="applicant-profile-progress">
-                <div class="applicant-profile-progress__top">
-                  <strong>{{ profileCompletion }}%</strong>
-                  <span>Profile readiness</span>
-                </div>
-                <div class="applicant-progress" role="progressbar" :aria-valuenow="profileCompletion" aria-valuemin="0" aria-valuemax="100">
-                  <span class="applicant-progress__bar" :style="{ width: `${profileCompletion}%` }" />
-                </div>
-                <p>{{ applicantAddress }}</p>
-              </div>
-
-              <div class="applicant-accessibility-card">
-                <div class="applicant-accessibility-card__row">
-                  <span>Preferred Work Setup</span>
-                  <strong>{{ applicantWorkSetup }}</strong>
-                </div>
-                <div class="applicant-accessibility-card__row">
-                  <span>Assistive Needs</span>
-                  <strong>{{ applicantAssistiveNeeds }}</strong>
-                </div>
-              </div>
-            </article>
+          <section class="applicant-overview-intro">
+            <p class="applicant-overview-intro__eyebrow">Applicant Dashboard</p>
+            <h2>Welcome, {{ applicantName }}</h2>
+            <p>Track your opportunities, review your job activity, and stay ready for employer updates.</p>
           </section>
 
           <section class="applicant-stats-grid">
@@ -686,7 +1000,75 @@ onBeforeUnmount(() => {
         </section>
 
         <section v-else :key="activeSection" class="applicant-placeholder">
-          <div class="applicant-placeholder__card">
+          <ApplicantFindJobs
+            v-if="activeSection === 'find-jobs'"
+            :jobs-loading="jobsLoading"
+            :find-jobs-query="findJobsQuery"
+            :active-job-suggestion="activeJobSuggestion"
+            :applicant-job-suggestions="applicantJobSuggestions"
+            :filtered-applicant-jobs="filteredApplicantJobs"
+            :selected-find-job="selectedFindJob"
+            :should-show-applicant-job-new-tag="shouldShowApplicantJobNewTag"
+            @update:find-jobs-query="findJobsQuery = $event"
+            @clear-job-suggestion="clearJobSuggestion"
+            @apply-job-suggestion="applyJobSuggestion"
+            @select-find-job="selectFindJob"
+            @close-find-job="closeFindJob"
+            @save-applicant-job="saveApplicantJob"
+            @apply-applicant-job="applyApplicantJob"
+          />
+
+          <section v-else-if="activeSection === 'applications'" class="applicant-applications">
+            <article class="applicant-panel applicant-panel--full">
+              <div class="applicant-panel__head">
+                <div>
+                  <h3>My Applications</h3>
+                  <span>Track the jobs you already submitted</span>
+                </div>
+                <span>{{ applicantApplicationRecords.length }} application<span v-if="applicantApplicationRecords.length !== 1">s</span></span>
+              </div>
+
+              <div v-if="applicantApplicationRecords.length" class="applicant-application-list">
+                <article
+                  v-for="record in applicantApplicationRecords"
+                  :key="record.id"
+                  class="applicant-application-card"
+                >
+                  <div class="applicant-application-card__main">
+                    <div class="applicant-application-card__icon" aria-hidden="true">
+                      <i class="bi bi-briefcase" />
+                    </div>
+
+                    <div class="applicant-application-card__copy">
+                      <div class="applicant-application-card__topline">
+                        <div>
+                          <h4>{{ record.title }}</h4>
+                          <p>{{ record.company }}</p>
+                        </div>
+                        <span class="applicant-status-pill" :class="`applicant-status-pill--${record.statusTone}`">
+                          {{ record.statusLabel }}
+                        </span>
+                      </div>
+
+                      <div class="applicant-application-card__meta">
+                        <span class="applicant-application-card__meta-pill applicant-application-card__meta-pill--location"><i class="bi bi-geo-alt" /> {{ record.location }}</span>
+                        <span class="applicant-application-card__meta-pill applicant-application-card__meta-pill--date"><i class="bi bi-calendar-event" /> Applied {{ record.submittedAtLabel }}</span>
+                        <span class="applicant-application-card__meta-pill applicant-application-card__meta-pill--source"><i class="bi bi-database" /> {{ record.sourceLabel }}</span>
+                      </div>
+                    </div>
+                  </div>
+                </article>
+              </div>
+
+              <div v-else class="applicant-applications__empty">
+                <i class="bi bi-file-earmark-text" aria-hidden="true" />
+                <h3>No applications yet</h3>
+                <p>Once you apply to a job, your submitted applications will appear here.</p>
+              </div>
+            </article>
+          </section>
+
+          <div v-else class="applicant-placeholder__card">
             <i class="bi bi-stars" />
             <h2>{{ currentSidebarItem.label }}</h2>
             <p>This section is ready for your next features. We can build this page next.</p>
@@ -694,6 +1076,7 @@ onBeforeUnmount(() => {
         </section>
       </transition>
     </main>
+
   </div>
 </template>
 

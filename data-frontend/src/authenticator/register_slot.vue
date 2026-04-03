@@ -225,7 +225,7 @@ const isEmployerRegistration = computed(() => selectedRole.value === 'employer')
 const isApplicantRegistration = computed(() => selectedRole.value === 'applicant')
 const roleLabel = computed(() => (isEmployerRegistration.value ? 'system admin' : selectedRole.value || 'applicant'))
 const registerPageTitle = computed(() =>
-  isEmployerRegistration.value ? 'PWD | Register Company' : 'PWD | Register Applicant',
+  isEmployerRegistration.value ? 'PWD | Register Business' : 'PWD | Register Applicant',
 )
 const selectedPhoneCountry = computed(() => PHONE_COUNTRIES.find((country) => country.code === contactCountryCode.value) || PHONE_COUNTRIES[0])
 const filteredPhoneCountries = computed(() => {
@@ -272,7 +272,7 @@ const selectedLanguageLabel = computed(() =>
   preferredLanguage.value.trim() || 'Select language',
 )
 const selectedEmployerOrganizationTypeLabel = computed(() =>
-  companyOrganizationType.value.trim() || 'Select business or company',
+  companyOrganizationType.value.trim() || 'Select business',
 )
 const selectedEmployerOrganizationTypeValue = computed(() => companyOrganizationType.value.trim())
 const isEmployerOrganizationTypeSelected = computed(() => Boolean(selectedEmployerOrganizationTypeValue.value))
@@ -282,30 +282,9 @@ const normalizedEmployerOrganizationType = computed(() =>
 const isBusinessOrganizationSelected = computed(() =>
   normalizedEmployerOrganizationType.value === 'business',
 )
-const isCompanyOrganizationSelected = computed(() =>
-  normalizedEmployerOrganizationType.value === 'company',
-)
-const employerOrganizationNoun = computed(() =>
-  isBusinessOrganizationSelected.value
-    ? 'business'
-    : isCompanyOrganizationSelected.value
-      ? 'company'
-      : 'business or company',
-)
-const employerOrganizationTitle = computed(() =>
-  isBusinessOrganizationSelected.value
-    ? 'Business'
-    : isCompanyOrganizationSelected.value
-      ? 'Company'
-      : 'Business or Company',
-)
-const employerInformationTitle = computed(() =>
-  isBusinessOrganizationSelected.value
-    ? 'Business Information'
-    : isCompanyOrganizationSelected.value
-      ? 'Company Information'
-      : 'Registration Information',
-)
+const employerOrganizationNoun = computed(() => 'business')
+const employerOrganizationTitle = computed(() => 'Business')
+const employerInformationTitle = computed(() => 'Business Information')
 const employerOrganizationNameLabel = computed(() => `${employerOrganizationTitle.value} Name`)
 const employerOrganizationNamePlaceholder = computed(() =>
   `Enter registered ${employerOrganizationNoun.value} name`,
@@ -325,9 +304,9 @@ const selectedEmployerCategoryLabel = computed(() =>
 )
 const employerRegistrationSteps = computed(() => [
   {
-    id: 'company',
+    id: 'business',
     number: '1',
-    icon: isBusinessOrganizationSelected.value ? 'bi bi-shop-window' : 'bi bi-buildings',
+    icon: 'bi bi-shop-window',
     title: employerInformationTitle.value,
     description: `Add the basic ${employerOrganizationNoun.value} details for your employer account.`,
   },
@@ -374,15 +353,10 @@ const employerStepDescription = computed(() => {
 })
 const employerScreenTitle = computed(() => {
   if (isEmployerTypeTransitioning.value) return ''
-  if (!isEmployerOrganizationTypeSelected.value) return 'Choose Registration '
   return employerStepTitle.value
 })
 const employerScreenDescription = computed(() => {
   if (isEmployerTypeTransitioning.value) return ''
-  if (!isEmployerOrganizationTypeSelected.value) {
-    return 'Tell us whether you are registering as a business or a company, then we will take you straight into the guided form.'
-  }
-
   return employerStepDescription.value
 })
 const shouldAnimateRegisterCopy = computed(() =>
@@ -390,7 +364,6 @@ const shouldAnimateRegisterCopy = computed(() =>
 )
 const employerPanelTransitionKey = computed(() => {
   if (isEmployerTypeTransitioning.value) return 'employer-type-loading'
-  if (!isEmployerOrganizationTypeSelected.value) return 'employer-type-selection'
   return `employer-step-${employerStep.value}`
 })
 const sexOptions = [
@@ -405,22 +378,6 @@ const languageOptions = [
   'Bisaya/Cebuano',
   'Ilocano',
   'Other',
-]
-const employerOrganizationTypeOptions = [
-  {
-    value: 'Business',
-    icon: 'bi bi-shop-window',
-    description: 'Select this option to register a sole proprietorship, shop, or other independent business entity.',
-    isDisabled: false,
-    maintenanceLabel: '',
-  },
-  {
-    value: 'Company',
-    icon: 'bi bi-buildings',
-    description: 'Select this option to register a corporation, private company, or other formal organization.',
-    isDisabled: false,
-    maintenanceLabel: '',
-  },
 ]
 const employerVerificationDocumentLabels = [
   'Mayor Permit',
@@ -1271,28 +1228,6 @@ const toggleEmployerOrganizationTypeDropdown = () => {
   if (isEmployerOrganizationTypeDropdownOpen.value) void scrollDropdownToSelectedOption(employerOrganizationTypeDropdownRef)
 }
 
-const selectEmployerOrganizationTypeOption = async (option) => {
-  if (isEmployerTypeTransitioning.value || stepTransitionLoading.value || loading.value || waitingApproval.value) return
-  if (option.isDisabled) {
-    notify(`${option.value} registration is currently unavailable. Please try again later.`, 'info', 'Unavailable')
-    return
-  }
-
-  isEmployerTypeTransitioning.value = true
-  pendingEmployerOrganizationType.value = option.value
-  notify(`Please complete your ${option.value.toLowerCase()} fill up to continue registration.`, 'info', 'Registration Started')
-
-  await new Promise((resolve) => {
-    window.setTimeout(resolve, EMPLOYER_TYPE_TRANSITION_DELAY_MS)
-  })
-
-  companyOrganizationType.value = option.value
-  clearEmployerFieldError('companyOrganizationType')
-  closeEmployerOrganizationTypeDropdown()
-  pendingEmployerOrganizationType.value = ''
-  isEmployerTypeTransitioning.value = false
-}
-
 const toggleEmployerBarangayDropdown = () => {
   closeDisabilityDropdown()
   closeBarangayDropdown()
@@ -1727,6 +1662,25 @@ const handleVerificationSelfieSelected = (file) => {
   applyApplicantImageFile(file, { notifyOnError: true })
 }
 
+const handleClientVerificationMessage = (event) => {
+  if (!event || event.origin !== window.location.origin) return
+
+  const payload = event.data
+  if (!payload || payload.type !== 'client-verification-complete' || payload.completed !== true) {
+    return
+  }
+
+  const selfieFile = payload.selfieFile instanceof File ? payload.selfieFile : null
+  if (!selfieFile) {
+    notify('Face verification finished, but the selfie file was not returned. Please try again.', 'error')
+    return
+  }
+
+  handleVerificationSelfieSelected(selfieFile)
+  if (!applicantProfileImage.value) return
+  handleClientVerificationComplete()
+}
+
 const closeClientVerificationModal = () => {
   isClientVerificationModalOpen.value = false
 }
@@ -2133,27 +2087,8 @@ watch(
   },
 )
 
-const returnToEmployerTypeSelection = async () => {
-  if (isEmployerTypeTransitioning.value) return
-
-  isEmployerTypeTransitioning.value = true
-  companyOrganizationType.value = ''
-  closeEmployerOrganizationTypeDropdown()
-
-  await new Promise((resolve) => {
-    window.setTimeout(resolve, EMPLOYER_TYPE_TRANSITION_DELAY_MS)
-  })
-
-  pendingEmployerOrganizationType.value = ''
-  isEmployerTypeTransitioning.value = false
-}
-
 const requestBackToRoles = () => {
   if (loading.value || waitingApproval.value || stepTransitionLoading.value) return
-  if (isEmployerRegistration.value && isEmployerOrganizationTypeSelected.value && employerStep.value === 1) {
-    void returnToEmployerTypeSelection()
-    return
-  }
   if (!hasStartedRegistration.value) {
     navigateSafely('/select-role')
     return
@@ -2190,6 +2125,11 @@ const resolveRole = async () => {
 
   localStorage.setItem('selectedRole', role)
   selectedRole.value = role
+  if (role === 'employer') {
+    companyOrganizationType.value = 'Business'
+    pendingEmployerOrganizationType.value = ''
+    isEmployerTypeTransitioning.value = false
+  }
   isReady.value = true
   document.title = registerPageTitle.value
 
@@ -2599,7 +2539,7 @@ const handleEmployerCompanyNameInput = (event) => {
   if (input && input.value !== sanitized) {
     input.value = sanitized
     if (!sanitized) {
-      notify('Code-like text is not allowed in the business or company name field.', 'error')
+      notify('Code-like text is not allowed in the business name field.', 'error')
     }
   }
 }
@@ -2612,7 +2552,7 @@ const handleEmployerCompanyLocationInput = (event) => {
   if (input && input.value !== sanitized) {
     input.value = sanitized
     if (!sanitized) {
-      notify('Code-like text is not allowed in the business or company address field.', 'error')
+      notify('Code-like text is not allowed in the business address field.', 'error')
     }
   }
 }
@@ -2626,7 +2566,7 @@ const handleEmployerStreetAddressInput = (event) => {
   if (input && input.value !== sanitized) {
     input.value = sanitized
     if (!sanitized && String(input?.value || '').trim()) {
-      notify('Code-like text is not allowed in the business or company street address field.', 'error')
+      notify('Code-like text is not allowed in the business street address field.', 'error')
     }
   }
 }
@@ -2645,8 +2585,8 @@ protectPlainTextField(addressCity, 'Code-like text is not allowed in the city fi
 protectPlainTextField(addressBarangay, 'Code-like text is not allowed in the barangay field.')
 protectPlainTextField(disabilityType, 'Code-like text is not allowed in the disability field.')
 protectPlainTextField(preferredLanguage, 'Code-like text is not allowed in the language field.')
-protectPlainTextField(companyName, 'Code-like text is not allowed in the business or company name field.')
-protectPlainTextField(companyLocation, 'Code-like text is not allowed in the business or company address field.')
+protectPlainTextField(companyName, 'Code-like text is not allowed in the business name field.')
+protectPlainTextField(companyLocation, 'Code-like text is not allowed in the business address field.')
 protectPlainTextField(companyCategory, 'Code-like text is not allowed in the industry field.')
 
 const wait = (ms) => new Promise((resolve) => window.setTimeout(resolve, ms))
@@ -2874,6 +2814,7 @@ const register = async () => {
 onMounted(async () => {
   await resolveRole()
   document.addEventListener('pointerdown', handleDocumentPointerDown)
+  window.addEventListener('message', handleClientVerificationMessage)
 })
 
 watch(registerPageTitle, (value) => {
@@ -2895,6 +2836,7 @@ onBeforeUnmount(() => {
   closeApplicantImageModal()
   clearApplicantImagePreview()
   document.removeEventListener('pointerdown', handleDocumentPointerDown)
+  window.removeEventListener('message', handleClientVerificationMessage)
 })
 </script>
 
@@ -3772,7 +3714,12 @@ onBeforeUnmount(() => {
                 <div class="reg-terms-check" :class="{ 'reg-terms-check--error': hasApplicantFieldError('terms') }">
                   <label class="reg-terms-label">
                     <input v-model="agreedToTerms" type="checkbox" />
-                    <span>I agree to the<RouterLink to="/#privacy"> Privacy Terms </RouterLink>and<RouterLink to="/#privacy"> Agreement Terms</RouterLink>.</span>
+                    <span>
+                      I agree to the
+                      <a href="/support/privacy-policy" target="_blank" rel="noopener noreferrer"> Privacy Terms </a>
+                      and
+                      <a href="/support/terms-of-use" target="_blank" rel="noopener noreferrer"> Agreement Terms </a>.
+                    </span>
                   </label>
                 </div>
                 </template>
@@ -3804,37 +3751,6 @@ onBeforeUnmount(() => {
                       <span />
                       <span />
                     </span>
-                  </div>
-                </template>
-
-                <template v-else-if="!isEmployerOrganizationTypeSelected">
-                  <div class="reg-form-group" :class="{ 'reg-form-group--error': hasApplicantFieldError('companyOrganizationType') }">
-                    <label class="reg-field-label">What do you need to register?</label>
-                    <div class="reg-upload-pair reg-employer-type-grid reg-employer-type-grid-wrap">
-                      <button
-                        v-for="option in employerOrganizationTypeOptions"
-                        :key="option.value"
-                        type="button"
-                        class="reg-upload-card reg-upload-card--document reg-employer-type-card"
-                        :class="{
-                          'reg-disability-select__trigger--error': hasApplicantFieldError('companyOrganizationType'),
-                          'reg-employer-type-card--disabled': option.isDisabled,
-                        }"
-                        :disabled="isEmployerTypeTransitioning || option.isDisabled"
-                        @click="selectEmployerOrganizationTypeOption(option)"
-                      >
-                        <div v-if="option.maintenanceLabel" class="reg-employer-type-card__maintenance">
-                          {{ option.maintenanceLabel }}
-                        </div>
-                        <div class="reg-upload-preview reg-upload-preview--empty reg-upload-preview--document reg-employer-type-card__preview" aria-hidden="true">
-                          <i :class="option.icon" />
-                        </div>
-                        <div class="reg-upload-copy">
-                          <p class="reg-upload-title">{{ option.value }}</p>
-                          <p class="reg-upload-subtitle">{{ option.description }}</p>
-                        </div>
-                      </button>
-                    </div>
                   </div>
                 </template>
 
@@ -4192,7 +4108,7 @@ onBeforeUnmount(() => {
                   </div>
                 </template>
 
-                <div v-if="isEmployerOrganizationTypeSelected && !isEmployerTypeTransitioning" class="reg-company-actions">
+                <div v-if="!isEmployerTypeTransitioning" class="reg-company-actions">
                   <button v-if="employerStep > 1" class="reg-btn reg-btn-secondary" type="button" :disabled="stepTransitionLoading" @click="previousEmployerStep">
                     <span>Previous</span>
                   </button>
