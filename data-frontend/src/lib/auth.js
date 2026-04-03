@@ -24,6 +24,7 @@ import { app, auth, cloudFunctions, db, storage } from '@/firebase'
 
 const USERS_COLLECTION = 'users'
 const EMPLOYERS_COLLECTION = 'employers'
+const WORKSPACE_USERS_SUBCOLLECTION = 'workspace_users'
 const APPLICANT_REGISTRATION_COLLECTION = 'applicant_registration'
 const DELETED_USER_HISTORY_COLLECTION = 'deleted_user_history'
 
@@ -240,6 +241,72 @@ const uploadRegistrationFiles = async ({ uid, role, formData }) => {
   }
 }
 
+const normalizeWorkspacePermissionRoleSnapshot = (profile) => {
+  const rawSnapshot =
+    profile?.permissionRoleSnapshot
+    || profile?.workspace_permission_role
+    || profile?.permission_role_snapshot
+
+  if (!rawSnapshot || typeof rawSnapshot !== 'object' || Array.isArray(rawSnapshot)) {
+    return null
+  }
+
+  return stripUndefined({
+    id: text(rawSnapshot.id || profile?.roleId || profile?.permissionRoleId),
+    name: text(rawSnapshot.name || profile?.permissionRoleName),
+    color: text(rawSnapshot.color),
+    modules: Array.isArray(rawSnapshot.modules)
+      ? rawSnapshot.modules.map((module) =>
+          stripUndefined({
+            id: text(module?.id),
+            label: text(module?.label),
+            description: text(module?.description),
+            sectionId: text(module?.sectionId),
+            sectionLabel: text(module?.sectionLabel),
+            permissions: stripUndefined({
+              view: module?.permissions?.view === true,
+              edit: module?.permissions?.edit === true,
+              full: module?.permissions?.full === true,
+            }),
+          }))
+      : [],
+  })
+}
+
+const normalizeWorkspacePermissionRoles = (profile) => {
+  const rawRoles = Array.isArray(profile?.workspace_permission_roles)
+    ? profile.workspace_permission_roles
+    : Array.isArray(profile?.workspacePermissionRoles)
+      ? profile.workspacePermissionRoles
+      : []
+
+  if (!rawRoles.length) return []
+
+  const seenRoleIds = new Set()
+
+  return rawRoles
+    .map((role, index) => {
+      const normalizedRole = normalizeWorkspacePermissionRoleSnapshot({
+        roleId: role?.id,
+        permissionRoleId: role?.id,
+        permissionRoleName: role?.name,
+        permissionRoleSnapshot: role,
+      })
+      const roleId = text(normalizedRole?.id)
+
+      if (!roleId || seenRoleIds.has(roleId)) return null
+      seenRoleIds.add(roleId)
+
+      return stripUndefined({
+        ...normalizedRole,
+        id: roleId,
+        name: text(normalizedRole?.name) || `Role ${index + 1}`,
+        color: text(normalizedRole?.color),
+      })
+    })
+    .filter(Boolean)
+}
+
 const mapProfileToStoredUser = (profile) => {
   const normalizedProfile = {
     id: profile.id,
@@ -253,6 +320,57 @@ const mapProfileToStoredUser = (profile) => {
     email_verified: profile.email_verified === true,
     email_verified_at: text(profile.email_verified_at),
   }
+  const normalizedRoleId = text(profile.roleId || profile.permissionRoleId)
+  const normalizedPermissionRoleName = text(profile.permissionRoleName)
+  const normalizedPermissionRoleSnapshot = normalizeWorkspacePermissionRoleSnapshot(profile)
+  const normalizedWorkspacePermissionRoles = normalizeWorkspacePermissionRoles(profile)
+  const workspaceOwnerId = text(profile.workspace_owner_id || profile.workspaceOwnerId)
+  const workspaceOwnerEmail = normalizeEmail(profile.workspace_owner_email || profile.workspaceOwnerEmail)
+  const workspaceOwnerRole = text(profile.workspace_owner_role || profile.workspaceOwnerRole)
+  const workspaceOwnerName = text(profile.workspace_owner_name || profile.workspaceOwnerName)
+
+  if (normalizedRoleId) {
+    normalizedProfile.roleId = normalizedRoleId
+    normalizedProfile.permissionRoleId = normalizedRoleId
+  }
+
+  if (normalizedPermissionRoleName) {
+    normalizedProfile.permissionRoleName = normalizedPermissionRoleName
+  }
+
+  if (normalizedPermissionRoleSnapshot) {
+    normalizedProfile.permissionRoleSnapshot = normalizedPermissionRoleSnapshot
+    normalizedProfile.workspace_permission_role = cloneJson(normalizedPermissionRoleSnapshot)
+  }
+
+  if (normalizedWorkspacePermissionRoles.length) {
+    normalizedProfile.workspace_permission_roles = cloneJson(normalizedWorkspacePermissionRoles)
+    normalizedProfile.workspacePermissionRoles = cloneJson(normalizedWorkspacePermissionRoles)
+  }
+
+  if (workspaceOwnerId) {
+    normalizedProfile.workspace_owner_id = workspaceOwnerId
+    normalizedProfile.workspaceOwnerId = workspaceOwnerId
+  }
+
+  if (workspaceOwnerEmail) {
+    normalizedProfile.workspace_owner_email = workspaceOwnerEmail
+    normalizedProfile.workspaceOwnerEmail = workspaceOwnerEmail
+  }
+
+  if (workspaceOwnerRole) {
+    normalizedProfile.workspace_owner_role = workspaceOwnerRole
+    normalizedProfile.workspaceOwnerRole = workspaceOwnerRole
+  }
+
+  if (workspaceOwnerName) {
+    normalizedProfile.workspace_owner_name = workspaceOwnerName
+    normalizedProfile.workspaceOwnerName = workspaceOwnerName
+  }
+
+  if (profile.workspace_member === true) {
+    normalizedProfile.workspace_member = true
+  }
 
   if (normalizedProfile.role === 'applicant') {
     const registration = cloneJson(profile.applicant_registration || {})
@@ -265,6 +383,9 @@ const mapProfileToStoredUser = (profile) => {
     normalizedProfile.company_category = text(profile.company_category)
     normalizedProfile.company_location = text(profile.company_location)
     normalizedProfile.company_contact_number = text(profile.company_contact_number)
+    normalizedProfile.business_contact_email = normalizeEmail(
+      profile.business_contact_email || profile.email,
+    )
     normalizedProfile.company_organization_type = normalizeEmployerOrganizationType(profile.company_organization_type)
     normalizedProfile.companyOrganizationType = normalizedProfile.company_organization_type
   }
@@ -286,6 +407,10 @@ const persistAuthSession = async (profile, firebaseUser = null) => {
 
 const getUserDocRef = (uid) => doc(db, USERS_COLLECTION, uid)
 const getEmployerDocRef = (uid) => doc(db, EMPLOYERS_COLLECTION, uid)
+const getWorkspaceUserDirectoryDocRef = (workspaceOwnerId, uid) =>
+  doc(db, EMPLOYERS_COLLECTION, workspaceOwnerId, WORKSPACE_USERS_SUBCOLLECTION, uid)
+const getWorkspaceUserDirectoryCollectionRef = (workspaceOwnerId) =>
+  collection(db, EMPLOYERS_COLLECTION, workspaceOwnerId, WORKSPACE_USERS_SUBCOLLECTION)
 const getApplicantRegistrationDocRef = (uid) => doc(db, APPLICANT_REGISTRATION_COLLECTION, uid)
 const getDeletedUserHistoryDocRef = (uid) => doc(db, DELETED_USER_HISTORY_COLLECTION, uid)
 
@@ -517,6 +642,65 @@ const toEmployerCollectionRecord = (profile) =>
     account_type: normalizeEmployerOrganizationType(profile.company_organization_type),
   })
 
+const isWorkspaceUserProfile = (profile) =>
+  text(profile?.role) === 'employer'
+  && Boolean(text(profile?.workspace_owner_id || profile?.workspaceOwnerId))
+
+const toWorkspaceUserDirectoryRecord = (profile) => {
+  const id = text(profile?.id || profile?.uid)
+  const normalizedRoleId = text(profile?.roleId || profile?.permissionRoleId)
+  const permissionRoleSnapshot = normalizeWorkspacePermissionRoleSnapshot(profile)
+  const permissionRoleName = text(profile?.permissionRoleName || permissionRoleSnapshot?.name)
+  const workspaceOwnerId = text(profile?.workspace_owner_id || profile?.workspaceOwnerId)
+  const workspaceOwnerEmail = normalizeEmail(profile?.workspace_owner_email || profile?.workspaceOwnerEmail)
+  const workspaceOwnerRole = text(profile?.workspace_owner_role || profile?.workspaceOwnerRole) || 'employer'
+  const workspaceOwnerName = text(profile?.workspace_owner_name || profile?.workspaceOwnerName)
+  const organizationType = normalizeEmployerOrganizationType(profile?.company_organization_type)
+  const businessContactEmail = normalizeEmail(profile?.business_contact_email || profile?.email)
+
+  return stripUndefined({
+    id,
+    uid: id,
+    email: normalizeEmail(profile?.email),
+    role: 'employer',
+    name: text(profile?.name || profile?.company_name) || 'Workspace User',
+    approval_status: text(profile?.approval_status) || 'approved',
+    email_verified: profile?.email_verified === true,
+    email_verified_at: timestampText(profile?.email_verified_at),
+    created_at: timestampText(profile?.created_at),
+    reviewed_at: timestampText(profile?.reviewed_at),
+    rejection_reason: text(profile?.rejection_reason),
+    ban_reason: text(profile?.ban_reason),
+    ban_duration: text(profile?.ban_duration),
+    banned_until: text(profile?.banned_until),
+    business_contact_email: businessContactEmail || undefined,
+    company_name: text(profile?.company_name || profile?.name),
+    company_category: text(profile?.company_category),
+    company_location: text(profile?.company_location),
+    company_contact_number: text(profile?.company_contact_number),
+    company_organization_type: organizationType,
+    account_type: organizationType,
+    roleId: normalizedRoleId || undefined,
+    permissionRoleId: normalizedRoleId || undefined,
+    permissionRoleName: permissionRoleName || undefined,
+    permissionRoleSnapshot: permissionRoleSnapshot || undefined,
+    workspace_permission_role: permissionRoleSnapshot || undefined,
+    workspace_member: true,
+    workspace_owner_id: workspaceOwnerId || undefined,
+    workspace_owner_email: workspaceOwnerEmail || undefined,
+    workspace_owner_role: workspaceOwnerRole || undefined,
+    workspace_owner_name: workspaceOwnerName || undefined,
+    user: stripUndefined({
+      id,
+      email: normalizeEmail(profile?.email),
+      name: text(profile?.name || profile?.company_name),
+      role: 'employer',
+      permission_role_id: normalizedRoleId || undefined,
+      permission_role_name: permissionRoleName || undefined,
+    }),
+  })
+}
+
 const getApplicantProfileDocRef = (profileOrUid) => {
   if (typeof profileOrUid === 'string') return getApplicantRegistrationDocRef(profileOrUid)
   return text(profileOrUid?.__collection) === USERS_COLLECTION
@@ -536,6 +720,13 @@ const writeProfileDocuments = async (profile) => {
 
   if (role === 'employer') {
     batch.set(getEmployerDocRef(profile.id), toEmployerCollectionRecord(profile))
+
+    if (isWorkspaceUserProfile(profile)) {
+      batch.set(
+        getWorkspaceUserDirectoryDocRef(text(profile.workspace_owner_id || profile.workspaceOwnerId), profile.id),
+        toWorkspaceUserDirectoryRecord(profile),
+      )
+    }
   }
 
   await batch.commit()
@@ -553,8 +744,22 @@ const updateEmployerDocuments = async (employerId, updates) => {
   })
 
   const batch = writeBatch(db)
+  const previousWorkspaceOwnerId = text(profile?.workspace_owner_id || profile?.workspaceOwnerId)
+  const nextWorkspaceOwnerId = text(nextProfile?.workspace_owner_id || nextProfile?.workspaceOwnerId)
   batch.update(getUserDocRef(employerId), updates)
   batch.set(getEmployerDocRef(employerId), toEmployerCollectionRecord(nextProfile))
+
+  if (previousWorkspaceOwnerId && previousWorkspaceOwnerId !== nextWorkspaceOwnerId) {
+    batch.delete(getWorkspaceUserDirectoryDocRef(previousWorkspaceOwnerId, employerId))
+  }
+
+  if (isWorkspaceUserProfile(nextProfile)) {
+    batch.set(
+      getWorkspaceUserDirectoryDocRef(nextWorkspaceOwnerId, employerId),
+      toWorkspaceUserDirectoryRecord(nextProfile),
+    )
+  }
+
   await batch.commit()
 
   return nextProfile
@@ -596,9 +801,16 @@ const updateApplicantDocuments = async (applicantId, updates, options = {}) => {
 }
 
 const deleteEmployerDocuments = async (employerId) => {
+  const profile = await getProfileByUid(employerId)
+  const workspaceOwnerId = text(profile?.workspace_owner_id || profile?.workspaceOwnerId)
   const batch = writeBatch(db)
   batch.delete(getUserDocRef(employerId))
   batch.delete(getEmployerDocRef(employerId))
+
+  if (workspaceOwnerId) {
+    batch.delete(getWorkspaceUserDirectoryDocRef(workspaceOwnerId, employerId))
+  }
+
   await batch.commit()
 }
 
@@ -705,6 +917,212 @@ export const getStoredAuthUser = () => {
   } catch {
     clearAuthSession()
     return null
+  }
+}
+
+const syncStoredAuthUserWithProfile = (profile) => {
+  if (!profile?.id) return null
+
+  const mappedProfile = mapProfileToStoredUser(profile)
+  const existingStoredUser = getStoredAuthUser()
+  const nextStoredUser = stripUndefined({
+    ...(existingStoredUser || {}),
+    ...mappedProfile,
+  })
+
+  if (!Object.prototype.hasOwnProperty.call(mappedProfile, 'roleId')) {
+    delete nextStoredUser.roleId
+    delete nextStoredUser.permissionRoleId
+  }
+
+  if (!Object.prototype.hasOwnProperty.call(mappedProfile, 'permissionRoleName')) {
+    delete nextStoredUser.permissionRoleName
+  }
+
+  if (!Object.prototype.hasOwnProperty.call(mappedProfile, 'permissionRoleSnapshot')) {
+    delete nextStoredUser.permissionRoleSnapshot
+  }
+
+  if (!Object.prototype.hasOwnProperty.call(mappedProfile, 'workspace_permission_role')) {
+    delete nextStoredUser.workspace_permission_role
+  }
+
+  if (!Object.prototype.hasOwnProperty.call(mappedProfile, 'workspace_permission_roles')) {
+    delete nextStoredUser.workspace_permission_roles
+    delete nextStoredUser.workspacePermissionRoles
+  }
+
+  localStorage.setItem('authUser', JSON.stringify(nextStoredUser))
+  return nextStoredUser
+}
+
+export const refreshStoredAuthUserProfile = async (uid = '') => {
+  const targetUid = text(uid || getStoredAuthUser()?.id || auth.currentUser?.uid)
+  if (!targetUid) return null
+
+  const profile = await getProfileByUid(targetUid)
+  if (!profile) return null
+
+  return syncStoredAuthUserWithProfile(profile)
+}
+
+export const subscribeToStoredAuthUserProfile = (handleNext, handleError) => {
+  let isClosed = false
+  let stopSnapshot = () => {}
+
+  waitForAuthReady()
+    .then(async () => {
+      if (isClosed) return
+
+      const targetUid = text(getStoredAuthUser()?.id || auth.currentUser?.uid)
+      if (!targetUid) {
+        if (typeof handleNext === 'function') handleNext(null)
+        return
+      }
+
+      const profile = await getProfileByUid(targetUid)
+      if (isClosed) return
+
+      if (!profile) {
+        if (typeof handleNext === 'function') handleNext(null)
+        return
+      }
+
+      const profileDocRef = text(profile.__collection) === APPLICANT_REGISTRATION_COLLECTION
+        ? getApplicantRegistrationDocRef(targetUid)
+        : getUserDocRef(targetUid)
+
+      stopSnapshot = onSnapshot(
+        profileDocRef,
+        (snapshot) => {
+          if (!snapshot.exists()) {
+            if (typeof handleNext === 'function') handleNext(null)
+            return
+          }
+
+          const nextStoredUser = syncStoredAuthUserWithProfile({
+            id: snapshot.id,
+            ...snapshot.data(),
+            __collection: text(profile.__collection) || USERS_COLLECTION,
+          })
+
+          if (typeof handleNext === 'function') handleNext(nextStoredUser)
+        },
+        (error) => {
+          if (typeof handleError === 'function') handleError(error)
+        },
+      )
+    })
+    .catch((error) => {
+      if (!isClosed && typeof handleError === 'function') handleError(error)
+    })
+
+  return () => {
+    isClosed = true
+    stopSnapshot()
+  }
+}
+
+export const subscribeToBusinessWorkspaceUsers = (workspaceOwnerId, handleNext, handleError) => {
+  let isClosed = false
+  let stopSnapshot = () => {}
+  const normalizedWorkspaceOwnerId = text(workspaceOwnerId)
+
+  if (!normalizedWorkspaceOwnerId) {
+    if (typeof handleNext === 'function') handleNext([])
+    return () => {}
+  }
+
+  waitForAuthReady()
+    .then(() => {
+      if (isClosed) return
+
+      stopSnapshot = onSnapshot(
+        query(getWorkspaceUserDirectoryCollectionRef(normalizedWorkspaceOwnerId)),
+        (snapshot) => {
+          const workspaceUsers = snapshot.docs
+            .map((entry) => ({
+              id: entry.id,
+              ...entry.data(),
+              __collection: WORKSPACE_USERS_SUBCOLLECTION,
+            }))
+            .sort((left, right) => {
+              const leftTime = Date.parse(left?.created_at || '') || 0
+              const rightTime = Date.parse(right?.created_at || '') || 0
+
+              if (leftTime !== rightTime) return rightTime - leftTime
+
+              return text(left?.name).localeCompare(text(right?.name))
+            })
+            .map((profile) => mapProfileToStoredUser(profile))
+
+          if (typeof handleNext === 'function') handleNext(workspaceUsers)
+        },
+        (error) => {
+          if (typeof handleError === 'function') handleError(error)
+        },
+      )
+    })
+    .catch((error) => {
+      if (!isClosed && typeof handleError === 'function') handleError(error)
+    })
+
+  return () => {
+    isClosed = true
+    stopSnapshot()
+  }
+}
+
+export const syncBusinessWorkspaceUserDirectory = async (workspaceOwnerId) => {
+  const normalizedWorkspaceOwnerId = text(workspaceOwnerId)
+
+  if (!normalizedWorkspaceOwnerId) {
+    return {
+      synced: false,
+      workspaceOwnerId: '',
+      syncedWorkspaceUserCount: 0,
+    }
+  }
+
+  try {
+    await waitForAuthReady()
+    const syncWorkspaceDirectory = httpsCallable(cloudFunctions, 'syncBusinessWorkspaceUserDirectory')
+    const result = await syncWorkspaceDirectory({
+      workspaceOwnerId: normalizedWorkspaceOwnerId,
+    })
+
+    return {
+      synced: result?.data?.synced === true,
+      workspaceOwnerId: text(result?.data?.workspaceOwnerId || normalizedWorkspaceOwnerId),
+      syncedWorkspaceUserCount: Number(result?.data?.syncedWorkspaceUserCount || 0),
+    }
+  } catch (error) {
+    const code = text(error?.code).toLowerCase()
+
+    if (code === 'functions/not-found') {
+      throw new Error(
+        'The syncBusinessWorkspaceUserDirectory Firebase function is not deployed yet. Deploy your Functions first, then refresh the workspace directory again.',
+      )
+    }
+
+    if (code === 'functions/unauthenticated') {
+      throw new Error('Sign in again before syncing the workspace directory.')
+    }
+
+    if (code === 'functions/permission-denied') {
+      throw new Error(text(error?.message) || 'Your account is not allowed to sync this workspace directory.')
+    }
+
+    if (code === 'functions/invalid-argument' || code === 'functions/failed-precondition') {
+      throw new Error(text(error?.message) || 'The workspace directory could not be synchronized right now.')
+    }
+
+    throw new Error(
+      getFirebaseServiceErrorMessage(
+        error,
+        text(error?.message) || 'Unable to synchronize the workspace directory right now.',
+      ),
+    )
   }
 }
 
@@ -819,6 +1237,57 @@ const buildAdminCreatedEmployerProfile = ({ uid, createdAt, form }) =>
     company_verification_document_3_path: '',
   })
 
+const buildBusinessWorkspaceUserProfile = ({ uid, createdAt, payload }) => {
+  const normalizedRoleId = text(payload?.roleId || payload?.permissionRoleId)
+  const permissionRoleName = text(payload?.permissionRoleName)
+  const permissionRoleSnapshot = normalizeWorkspacePermissionRoleSnapshot({
+    roleId: normalizedRoleId,
+    permissionRoleId: normalizedRoleId,
+    permissionRoleName,
+    permissionRoleSnapshot: payload?.permissionRoleSnapshot,
+  })
+  const workspaceOwnerId = text(payload?.workspaceOwnerId || payload?.workspace_owner_id)
+  const workspaceOwnerEmail = normalizeEmail(payload?.workspaceOwnerEmail || payload?.workspace_owner_email)
+  const workspaceOwnerRole = text(payload?.workspaceOwnerRole || payload?.workspace_owner_role) || 'employer'
+  const workspaceOwnerName = text(payload?.workspaceOwnerName || payload?.workspace_owner_name)
+
+  return stripUndefined({
+    id: uid,
+    uid,
+    email: normalizeEmail(payload?.email),
+    role: 'employer',
+    name: text(payload?.fullName) || 'Workspace User',
+    approval_status: 'approved',
+    email_verified: true,
+    email_verified_at: createdAt,
+    created_at: createdAt,
+    reviewed_at: createdAt,
+    rejection_reason: '',
+    ban_reason: '',
+    ban_duration: '',
+    banned_until: '',
+    business_contact_email: workspaceOwnerEmail || normalizeEmail(payload?.email),
+    company_name: text(payload?.companyName) || text(payload?.workspaceOwnerName) || 'Business Workspace',
+    company_category: text(payload?.companyCategory),
+    company_location: text(payload?.companyLocation),
+    company_contact_number: text(payload?.companyContactNumber),
+    company_organization_type: normalizeEmployerOrganizationType(payload?.companyOrganizationType) || 'business',
+    company_verification_document_1_path: '',
+    company_verification_document_2_path: '',
+    company_verification_document_3_path: '',
+    roleId: normalizedRoleId || undefined,
+    permissionRoleId: normalizedRoleId || undefined,
+    permissionRoleName: permissionRoleName || permissionRoleSnapshot?.name || undefined,
+    permissionRoleSnapshot: permissionRoleSnapshot || undefined,
+    workspace_permission_role: permissionRoleSnapshot || undefined,
+    workspace_member: true,
+    workspace_owner_id: workspaceOwnerId || undefined,
+    workspace_owner_email: workspaceOwnerEmail || undefined,
+    workspace_owner_role: workspaceOwnerRole || undefined,
+    workspace_owner_name: workspaceOwnerName || undefined,
+  })
+}
+
 const createTemporaryAdminAuth = () => {
   const appName = `admin-user-create-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
   const tempApp = initializeApp(app.options, appName)
@@ -923,6 +1392,157 @@ export const createAdminManagedAccount = async (payload) => {
       await signOut(tempAuth).catch(() => {})
     }
     await deleteApp(tempApp).catch(() => {})
+  }
+}
+
+export const createBusinessWorkspaceUserAccount = async (payload) => {
+  const fullName = text(payload?.fullName)
+  const email = normalizeEmail(payload?.email)
+  const password = String(payload?.password || '')
+  const roleId = text(payload?.roleId || payload?.permissionRoleId)
+
+  if (!fullName || !email || !password.trim() || !roleId) {
+    throw new Error('Please complete the full name, email, password, and assigned role fields.')
+  }
+
+  try {
+    await waitForAuthReady()
+    const createBusinessWorkspaceUser = httpsCallable(cloudFunctions, 'createBusinessWorkspaceUser')
+    const result = await createBusinessWorkspaceUser({
+      ...payload,
+      fullName,
+      email,
+      password,
+      roleId,
+    })
+    const createdUser = result?.data?.user && typeof result.data.user === 'object'
+      ? result.data.user
+      : null
+
+    if (!createdUser) {
+      throw new Error('The workspace user was created, but no profile data was returned.')
+    }
+
+    return {
+      user: mapProfileToStoredUser(createdUser),
+    }
+  } catch (error) {
+    const code = text(error?.code).toLowerCase()
+
+    if (error instanceof Error && error.message.startsWith('Please complete')) {
+      throw error
+    }
+
+    if (error instanceof Error && error.message.startsWith('The workspace user was created')) {
+      throw error
+    }
+
+    if (code === 'functions/not-found') {
+      throw new Error(
+        'The createBusinessWorkspaceUser Firebase function is not deployed yet. Deploy your Functions first, then try creating the user again.',
+      )
+    }
+
+    if (code === 'functions/unauthenticated') {
+      throw new Error('Sign in again before creating a workspace user.')
+    }
+
+    if (code === 'functions/permission-denied') {
+      throw new Error(text(error?.message) || 'Your account is not allowed to create workspace users.')
+    }
+
+    if (code === 'functions/already-exists') {
+      throw new Error('This email address already has an account.')
+    }
+
+    if (code === 'functions/invalid-argument' || code === 'functions/failed-precondition') {
+      throw new Error(text(error?.message) || 'Please review the workspace user details and try again.')
+    }
+
+    if (code === 'functions/internal' || code === 'internal') {
+      throw new Error('The workspace user could not be created right now. Check the deployed function logs, then try again.')
+    }
+
+    throw new Error(
+      getFirebaseServiceErrorMessage(
+        error,
+        text(error?.message) || 'Unable to create the workspace user right now.',
+      ),
+    )
+  }
+}
+
+export const saveBusinessWorkspacePermissions = async (payload = {}) => {
+  const roles = Array.isArray(payload?.roles) ? payload.roles : []
+  const selectedRoleId = text(payload?.selectedRoleId)
+
+  if (!roles.length) {
+    throw new Error('Create at least one workspace permission role before saving.')
+  }
+
+  try {
+    await waitForAuthReady()
+    const saveWorkspacePermissions = httpsCallable(cloudFunctions, 'saveBusinessWorkspacePermissions')
+    const result = await saveWorkspacePermissions({
+      roles,
+      selectedRoleId,
+    })
+
+    return {
+      saved: result?.data?.saved === true,
+      selectedRoleId: text(result?.data?.selectedRoleId || selectedRoleId),
+      roles: Array.isArray(result?.data?.roles)
+        ? result.data.roles.map((role) =>
+            normalizeWorkspacePermissionRoleSnapshot({
+              roleId: role?.id,
+              permissionRoleId: role?.id,
+              permissionRoleName: role?.name,
+              permissionRoleSnapshot: role,
+            })).filter(Boolean)
+        : roles.map((role) =>
+            normalizeWorkspacePermissionRoleSnapshot({
+              roleId: role?.id,
+              permissionRoleId: role?.id,
+              permissionRoleName: role?.name,
+              permissionRoleSnapshot: role,
+            })).filter(Boolean),
+      updatedWorkspaceUserCount: Number(result?.data?.updatedWorkspaceUserCount || 0),
+    }
+  } catch (error) {
+    const code = text(error?.code).toLowerCase()
+
+    if (error instanceof Error && error.message.startsWith('Create at least one')) {
+      throw error
+    }
+
+    if (code === 'functions/not-found') {
+      throw new Error(
+        'The saveBusinessWorkspacePermissions Firebase function is not deployed yet. Deploy your Functions first, then try saving permissions again.',
+      )
+    }
+
+    if (code === 'functions/unauthenticated') {
+      throw new Error('Sign in again before saving workspace permissions.')
+    }
+
+    if (code === 'functions/permission-denied') {
+      throw new Error(text(error?.message) || 'Your account is not allowed to manage workspace permissions.')
+    }
+
+    if (code === 'functions/invalid-argument' || code === 'functions/failed-precondition') {
+      throw new Error(text(error?.message) || 'Review the workspace permission roles, then try saving again.')
+    }
+
+    if (code === 'functions/internal' || code === 'internal') {
+      throw new Error('Workspace permissions could not be saved right now. Check the deployed function logs, then try again.')
+    }
+
+    throw new Error(
+      getFirebaseServiceErrorMessage(
+        error,
+        text(error?.message) || 'Unable to save workspace permissions right now.',
+      ),
+    )
   }
 }
 
@@ -1151,6 +1771,10 @@ const sortAdminRecordsByCreatedAt = (records) =>
     return rightTime - leftTime
   })
 
+const isWorkspaceMemberProfile = (profile) =>
+  profile?.workspace_member === true
+  || Boolean(text(profile?.workspace_owner_id || profile?.workspaceOwnerId))
+
 const mapProfilesToAdminCollections = (profiles) => ({
   applicants: sortAdminApplicants(
     profiles
@@ -1159,7 +1783,7 @@ const mapProfilesToAdminCollections = (profiles) => ({
   ),
   employers: sortAdminEmployers(
     profiles
-      .filter((profile) => text(profile.role) === 'employer')
+      .filter((profile) => text(profile.role) === 'employer' && !isWorkspaceMemberProfile(profile))
       .map(toEmployerRecord),
   ),
 })
