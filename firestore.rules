@@ -36,6 +36,61 @@ service cloud.firestore {
         );
     }
 
+    function hasCurrentUserProfile() {
+      return signedIn()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function currentUserProfile() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function isBusinessWorkspaceAccount() {
+      return hasCurrentUserProfile()
+        && currentUserProfile().role == 'employer'
+        && currentUserProfile().company_organization_type == 'business';
+    }
+
+    function currentWorkspaceOwnerId() {
+      return (
+          hasCurrentUserProfile()
+          && currentUserProfile().workspace_owner_id is string
+        )
+        ? currentUserProfile().workspace_owner_id
+        : request.auth.uid;
+    }
+
+    function canReadWorkspaceUser(userId, userData) {
+      return isBusinessWorkspaceAccount()
+        && userData.role == 'employer'
+        && (
+          userId == request.auth.uid
+          || (
+            userData.workspace_owner_id is string
+            && userData.workspace_owner_id == currentWorkspaceOwnerId()
+          )
+        );
+    }
+
+    function canReadWorkspaceUserDirectory(employerId, userId, userData) {
+      return isBusinessWorkspaceAccount()
+        && employerId == currentWorkspaceOwnerId()
+        && userData.role == 'employer'
+        && (
+          userId == request.auth.uid
+          || (
+            userData.workspace_owner_id is string
+            && userData.workspace_owner_id == currentWorkspaceOwnerId()
+          )
+        );
+    }
+
+    function canManageWorkspaceJob(jobData) {
+      return isBusinessWorkspaceAccount()
+        && jobData.workspace_owner_id is string
+        && jobData.workspace_owner_id == currentWorkspaceOwnerId();
+    }
+
     function isSelfUserBase(userId) {
       return isOwner(userId)
         && request.resource.data.uid == userId
@@ -108,8 +163,8 @@ service cloud.firestore {
     }
 
     match /users/{userId} {
-      allow get: if isOwner(userId) || isAdmin();
-      allow list: if isAdmin();
+      allow get: if isOwner(userId) || isAdmin() || canReadWorkspaceUser(userId, resource.data);
+      allow list: if isAdmin() || canReadWorkspaceUser(userId, resource.data);
       allow create: if isAdmin() || isSelfUserCreate(userId);
       allow update: if isAdmin() || isSelfUserUpdate(userId);
       allow delete: if isAdmin() || isOwner(userId);
@@ -121,6 +176,12 @@ service cloud.firestore {
       allow create: if isAdmin() || isSelfEmployerCreate(employerId);
       allow update: if isAdmin() || isSelfEmployerUpdate(employerId);
       allow delete: if isAdmin() || isOwner(employerId);
+
+      match /workspace_users/{userId} {
+        allow get: if isAdmin() || canReadWorkspaceUserDirectory(employerId, userId, resource.data);
+        allow list: if isAdmin() || canReadWorkspaceUserDirectory(employerId, userId, resource.data);
+        allow create, update, delete: if isAdmin();
+      }
     }
 
     match /applicant_registration/{applicantId} {
@@ -139,7 +200,15 @@ service cloud.firestore {
 
     match /jobs/{jobId} {
       allow get, list: if true;
-      allow create, update, delete: if isAdmin();
+      allow create: if isAdmin()
+        || (
+          canManageWorkspaceJob(request.resource.data)
+          && request.resource.data.title is string
+          && request.resource.data.companyName is string
+          && request.resource.data.created_by is string
+          && request.resource.data.created_by == request.auth.uid
+        );
+      allow update, delete: if isAdmin() || canManageWorkspaceJob(resource.data);
     }
 
     match /employer_registration/{email} {
