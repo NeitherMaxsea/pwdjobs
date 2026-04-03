@@ -1,9 +1,11 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import AppLoader from '@/components/AppLoader.vue'
 import logoPwd from '@/assets/logo-pwd.png'
 import pwdWordmark from '@/assets/pwdlogo.png'
-import { getPublicJobs } from '@/lib/jobs'
+import { subscribeToPublicJobs } from '@/lib/jobs'
+import { getStoredAuthToken } from '@/lib/auth'
 import { mediaUrl } from '@/lib/media'
 
 const router = useRouter()
@@ -21,6 +23,9 @@ const searchLocation = ref('')
 const searchJobCategory = ref('')
 const searchCategory = ref('')
 const selectedBarangay = ref('')
+const isSearchJobCategoryDropdownOpen = ref(false)
+const isSearchDisabilityDropdownOpen = ref(false)
+const isBarangayDropdownOpen = ref(false)
 const quickFilters = ref({
   remoteOnly: false,
   multiVacancy: false,
@@ -28,11 +33,11 @@ const quickFilters = ref({
 })
 
 let searchTimer
-let refreshTimer
 let onScrollHandler
 let onKeydownHandler
 let onDocClickHandler
 let loginTimer
+let stopJobsFeedSync = () => {}
 
 const disabilityOptions = [
   'Autism',
@@ -50,6 +55,17 @@ const disabilityOptions = [
   'Visually Impaired',
 ]
 
+const defaultJobCategoryOptions = [
+  'Development & IT',
+  'Marketing & Sales',
+  'Design & Creative',
+  'Customer Service',
+  'Administration',
+  'Education',
+  'Retail & Sales',
+  'Healthcare Support',
+]
+
 const dasmaBarangayOptions = [
   'Salawag', 'San Agustin', 'San Jose', 'San Simon', 'Sampaloc I', 'Sampaloc II', 'Sampaloc III',
   'Sampaloc IV', 'Paliparan I', 'Paliparan II', 'Paliparan III', 'Sabang', 'Burol I', 'Burol II',
@@ -64,8 +80,16 @@ const queryFilters = computed(() => ({
 }))
 
 const jobCategoryOptions = computed(() =>
-  Array.from(new Set(allJobs.value.map((job) => String(job.category || '').trim()).filter(Boolean))),
+  Array.from(
+    new Set([
+      ...defaultJobCategoryOptions,
+      ...allJobs.value.map((job) => String(job.category || '').trim()).filter(Boolean),
+    ]),
+  ),
 )
+const selectedSearchJobCategoryLabel = computed(() => searchJobCategory.value || 'All Categories')
+const selectedSearchDisabilityLabel = computed(() => searchCategory.value || 'All Disabilities Types')
+const selectedBarangayLabel = computed(() => selectedBarangay.value || 'All Dasmarinas Barangays')
 
 const filteredJobs = computed(() => {
   const keyword = queryFilters.value.keyword.toLowerCase()
@@ -138,7 +162,7 @@ function mapJobRecordToSearchJob(raw) {
   const id = String(raw?.id || '').trim()
   const title = String(raw?.title || '').trim()
   if (!id || !title) return null
-  const status = String(raw?.status || 'open').trim().toLowerCase() === 'closed' ? 'closed' : 'open'
+  const status = String(raw?.status || '').trim().toLowerCase()
   if (status !== 'open') return null
   const createdAtRaw = String(raw?.createdAt || raw?.created_at || '').trim()
   const createdAtMs = createdAtRaw ? Date.parse(createdAtRaw) : 0
@@ -164,23 +188,27 @@ function mapJobRecordToSearchJob(raw) {
       Number.isFinite(createdAtMs) && createdAtMs > 0
         ? `Posted: ${new Date(createdAtMs).toLocaleDateString('en-US', { month: 'short', day: '2-digit', year: 'numeric' })}`
         : `Posted: ${new Date().toLocaleDateString('en-US', { month: 'short', day: '2-digit', year: 'numeric' })}`,
-    status,
+    status: 'open',
   }
 }
 
-async function startJobsFeed(withSkeleton = true) {
-  if (withSkeleton) jobsLoading.value = true
-  window.setTimeout(async () => {
-    try {
-      const rows = await getPublicJobs()
-      const mappedRows = (Array.isArray(rows) ? rows : []).map(mapJobRecordToSearchJob).filter(Boolean)
-      allJobs.value = mappedRows
-    } catch {
-      allJobs.value = []
-    } finally {
-      if (withSkeleton) jobsLoading.value = false
-    }
-  }, 220)
+function applyJobsFeed(rows = []) {
+  allJobs.value = (Array.isArray(rows) ? rows : []).map(mapJobRecordToSearchJob).filter(Boolean)
+  jobsLoading.value = false
+}
+
+function startJobsFeed() {
+  stopJobsFeedSync()
+  jobsLoading.value = true
+
+  stopJobsFeedSync = subscribeToPublicJobs(
+    (rows) => {
+      applyJobsFeed(rows)
+    },
+    () => {
+      applyJobsFeed([])
+    },
+  )
 }
 
 function triggerSearchLoading() {
@@ -191,7 +219,49 @@ function triggerSearchLoading() {
   }, 420)
 }
 
+function closeSearchDropdowns() {
+  isSearchJobCategoryDropdownOpen.value = false
+  isSearchDisabilityDropdownOpen.value = false
+  isBarangayDropdownOpen.value = false
+}
+
+function toggleSearchDropdown(type) {
+  if (type === 'job-category') {
+    isSearchJobCategoryDropdownOpen.value = !isSearchJobCategoryDropdownOpen.value
+    isSearchDisabilityDropdownOpen.value = false
+    isBarangayDropdownOpen.value = false
+    return
+  }
+
+  if (type === 'disability') {
+    isSearchDisabilityDropdownOpen.value = !isSearchDisabilityDropdownOpen.value
+    isSearchJobCategoryDropdownOpen.value = false
+    isBarangayDropdownOpen.value = false
+    return
+  }
+
+  isBarangayDropdownOpen.value = !isBarangayDropdownOpen.value
+  isSearchJobCategoryDropdownOpen.value = false
+  isSearchDisabilityDropdownOpen.value = false
+}
+
+function selectSearchJobCategory(option) {
+  searchJobCategory.value = String(option || '')
+  isSearchJobCategoryDropdownOpen.value = false
+}
+
+function selectSearchDisability(option) {
+  searchCategory.value = String(option || '')
+  isSearchDisabilityDropdownOpen.value = false
+}
+
+function selectBarangay(option) {
+  selectedBarangay.value = String(option || '')
+  isBarangayDropdownOpen.value = false
+}
+
 function applySearchFilters(next = {}) {
+  closeSearchDropdowns()
   const query = {}
   const keyword = String(next.keyword ?? searchKeyword.value).trim()
   const location = String(next.location ?? searchLocation.value).trim()
@@ -229,7 +299,7 @@ function closeJobDetails() {
 function applyToJob(job) {
   const targetJob = job || selectedJob.value
   if (!targetJob) return
-  const user = String(localStorage.getItem('authToken') || '').trim()
+  const user = String(getStoredAuthToken() || '').trim()
   if (!user) {
     router.push('/login')
     return
@@ -264,8 +334,7 @@ watch(selectedBarangay, () => {
 })
 
 onMounted(() => {
-  startJobsFeed(true)
-  refreshTimer = window.setInterval(() => startJobsFeed(false), 8000)
+  startJobsFeed()
 
   let lastY = window.scrollY || 0
   onScrollHandler = () => {
@@ -280,9 +349,11 @@ onMounted(() => {
   }
   onKeydownHandler = (e) => {
     if (e.key === 'Escape' && selectedJob.value) closeJobDetails()
+    if (e.key === 'Escape') closeSearchDropdowns()
   }
   onDocClickHandler = (e) => {
     if (!e.target.closest('.search-landing-nav__policy')) isPolicyMenuOpen.value = false
+    if (!e.target.closest('.results-dropdown')) closeSearchDropdowns()
   }
 
   window.addEventListener('scroll', onScrollHandler, { passive: true })
@@ -291,9 +362,9 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
-  window.clearInterval(refreshTimer)
   window.clearTimeout(searchTimer)
   window.clearTimeout(loginTimer)
+  stopJobsFeedSync()
   if (onScrollHandler) window.removeEventListener('scroll', onScrollHandler)
   if (onKeydownHandler) window.removeEventListener('keydown', onKeydownHandler)
   if (onDocClickHandler) document.removeEventListener('click', onDocClickHandler)
@@ -312,23 +383,7 @@ onBeforeUnmount(() => {
       </div>
     </div>
 
-    <div v-if="loginSubmitting" class="loading-screen" role="status" aria-live="polite" aria-label="Opening login page">
-      <div class="loading-screen__aurora loading-screen__aurora--one" />
-      <div class="loading-screen__aurora loading-screen__aurora--two" />
-      <div class="loading-screen__grid" />
-      <div class="loading-screen__panel">
-        <div class="loading-screen__logo-shell">
-          <img class="loading-screen__logo" :src="logoPwd" alt="PWD logo" decoding="async" fetchpriority="high" />
-        </div>
-        <img class="loading-screen__wordmark" :src="pwdWordmark" alt="PWD Platform" decoding="async" fetchpriority="high" />
-        <p class="submit-subtitle">Please wait while we prepare the sign in screen.</p>
-        <div class="loading-screen__dots" aria-hidden="true">
-          <span class="loading-screen__dot" />
-          <span class="loading-screen__dot" />
-          <span class="loading-screen__dot" />
-        </div>
-      </div>
-    </div>
+    <AppLoader v-if="loginSubmitting" :progress="78" />
 
     <header class="search-landing-nav" :class="{ 'is-hidden': navbarHidden }">
       <nav class="search-landing-nav__inner">
@@ -375,18 +430,66 @@ onBeforeUnmount(() => {
               <i class="bi bi-search" aria-hidden="true" />
               <input v-model="searchKeyword" placeholder="What opportunities are you looking for?" />
             </label>
-            <label class="results-search-field results-search-field-select">
-              <select v-model="searchJobCategory">
-                <option value="">All Categories</option>
-                <option v-for="option in jobCategoryOptions" :key="option" :value="option">{{ option }}</option>
-              </select>
-            </label>
-            <label class="results-search-field results-search-field-select">
-              <select v-model="searchCategory">
-                <option value="">All Disabilities Types</option>
-                <option v-for="option in disabilityOptions" :key="option" :value="option">{{ option }}</option>
-              </select>
-            </label>
+            <div class="results-search-field results-search-field-select results-dropdown results-dropdown--category" :class="{ 'results-dropdown--open': isSearchJobCategoryDropdownOpen }">
+              <button
+                type="button"
+                class="results-dropdown__trigger"
+                :aria-expanded="isSearchJobCategoryDropdownOpen ? 'true' : 'false'"
+                @click.stop="toggleSearchDropdown('job-category')"
+              >
+                <span class="results-dropdown__value" :class="{ 'results-dropdown__value--filled': searchJobCategory }">{{ selectedSearchJobCategoryLabel }}</span>
+                <i class="bi bi-chevron-down" aria-hidden="true" />
+              </button>
+              <transition name="results-dropdown">
+                <div v-if="isSearchJobCategoryDropdownOpen" class="results-dropdown__menu" role="listbox" aria-label="Job category">
+                  <button type="button" class="results-dropdown__option" :class="{ 'results-dropdown__option--active': !searchJobCategory }" @click.stop="selectSearchJobCategory('')">
+                    <span class="results-dropdown__option-mark" aria-hidden="true" />
+                    <span>All Categories</span>
+                  </button>
+                  <button
+                    v-for="option in jobCategoryOptions"
+                    :key="option"
+                    type="button"
+                    class="results-dropdown__option"
+                    :class="{ 'results-dropdown__option--active': searchJobCategory === option }"
+                    @click.stop="selectSearchJobCategory(option)"
+                  >
+                    <span class="results-dropdown__option-mark" aria-hidden="true" />
+                    <span>{{ option }}</span>
+                  </button>
+                </div>
+              </transition>
+            </div>
+            <div class="results-search-field results-search-field-select results-dropdown results-dropdown--disability" :class="{ 'results-dropdown--open': isSearchDisabilityDropdownOpen }">
+              <button
+                type="button"
+                class="results-dropdown__trigger"
+                :aria-expanded="isSearchDisabilityDropdownOpen ? 'true' : 'false'"
+                @click.stop="toggleSearchDropdown('disability')"
+              >
+                <span class="results-dropdown__value" :class="{ 'results-dropdown__value--filled': searchCategory }">{{ selectedSearchDisabilityLabel }}</span>
+                <i class="bi bi-chevron-down" aria-hidden="true" />
+              </button>
+              <transition name="results-dropdown">
+                <div v-if="isSearchDisabilityDropdownOpen" class="results-dropdown__menu" role="listbox" aria-label="Disability type">
+                  <button type="button" class="results-dropdown__option" :class="{ 'results-dropdown__option--active': !searchCategory }" @click.stop="selectSearchDisability('')">
+                    <span class="results-dropdown__option-mark" aria-hidden="true" />
+                    <span>All Disabilities Types</span>
+                  </button>
+                  <button
+                    v-for="option in disabilityOptions"
+                    :key="option"
+                    type="button"
+                    class="results-dropdown__option"
+                    :class="{ 'results-dropdown__option--active': searchCategory === option }"
+                    @click.stop="selectSearchDisability(option)"
+                  >
+                    <span class="results-dropdown__option-mark" aria-hidden="true" />
+                    <span>{{ option }}</span>
+                  </button>
+                </div>
+              </transition>
+            </div>
             <button type="submit" class="results-search-submit">Search</button>
           </div>
         </form>
@@ -399,10 +502,36 @@ onBeforeUnmount(() => {
             <label class="results-check-row"><input v-model="quickFilters.accessibilityPriority" type="checkbox" /> <span>PWD support prioritized</span></label>
             <div class="results-filter-subgroup">
               <p class="results-filter-subtitle">Barangay / Area</p>
-              <select v-model="selectedBarangay" class="results-filter-select">
-                <option value="">All Dasmarinas Barangays</option>
-                <option v-for="option in dasmaBarangayOptions" :key="option" :value="option">{{ option }}</option>
-              </select>
+              <div class="results-filter-select results-dropdown results-dropdown--barangay" :class="{ 'results-dropdown--open': isBarangayDropdownOpen }">
+                <button
+                  type="button"
+                  class="results-dropdown__trigger"
+                  :aria-expanded="isBarangayDropdownOpen ? 'true' : 'false'"
+                  @click.stop="toggleSearchDropdown('barangay')"
+                >
+                  <span class="results-dropdown__value" :class="{ 'results-dropdown__value--filled': selectedBarangay }">{{ selectedBarangayLabel }}</span>
+                  <i class="bi bi-chevron-down" aria-hidden="true" />
+                </button>
+                <transition name="results-dropdown">
+                  <div v-if="isBarangayDropdownOpen" class="results-dropdown__menu" role="listbox" aria-label="Barangay">
+                    <button type="button" class="results-dropdown__option" :class="{ 'results-dropdown__option--active': !selectedBarangay }" @click.stop="selectBarangay('')">
+                      <span class="results-dropdown__option-mark" aria-hidden="true" />
+                      <span>All Dasmarinas Barangays</span>
+                    </button>
+                    <button
+                      v-for="option in dasmaBarangayOptions"
+                      :key="option"
+                      type="button"
+                      class="results-dropdown__option"
+                      :class="{ 'results-dropdown__option--active': selectedBarangay === option }"
+                      @click.stop="selectBarangay(option)"
+                    >
+                      <span class="results-dropdown__option-mark" aria-hidden="true" />
+                      <span>{{ option }}</span>
+                    </button>
+                  </div>
+                </transition>
+              </div>
             </div>
           </aside>
 
@@ -479,64 +608,89 @@ onBeforeUnmount(() => {
       </section>
     </main>
 
-    <div v-if="selectedJob" class="detail-modal-overlay" @click="closeJobDetails">
-      <article class="detail-modal" @click.stop>
-        <div class="detail-head">
-          <div class="detail-head-card">
-            <button type="button" class="detail-close-btn" @click="closeJobDetails">
-              <i class="bi bi-x-lg" />
-            </button>
-            <div class="detail-head-main">
-              <div class="detail-logo">
-                <img v-if="selectedJob.logoUrl" :src="selectedJob.logoUrl" alt="" class="search-job-logo-image" />
-                <template v-else>{{ getCompanyInitials(selectedJob.companyName) }}</template>
-              </div>
-              <div class="detail-head-copy">
-                <div class="detail-head-badges">
-                  <span class="result-status-inline"><i class="bi bi-dot" /> Open</span>
-                  <span class="result-posted-inline"><i class="bi bi-clock-history" /> {{ String(selectedJob.postedDate).replace('Posted: ', '') }}</span>
+    <Transition name="detail-drawer">
+      <div v-if="selectedJob" class="detail-modal-overlay" @click="closeJobDetails">
+        <article class="detail-modal detail-modal--drawer" @click.stop>
+          <div class="detail-head">
+            <div class="detail-head-card">
+              <button type="button" class="detail-close-btn" @click="closeJobDetails">
+                <i class="bi bi-x-lg" />
+              </button>
+              <div class="detail-head-main">
+                <div class="detail-logo">
+                  <img v-if="selectedJob.logoUrl" :src="selectedJob.logoUrl" alt="" class="search-job-logo-image" />
+                  <template v-else>{{ getCompanyInitials(selectedJob.companyName) }}</template>
                 </div>
-                <h2>{{ selectedJob.title }}</h2>
-                <p class="result-company-line"><i class="bi bi-building" /> <span>{{ selectedJob.companyName }}</span></p>
-                <p class="detail-meta-inline">
-                  <span class="result-meta-chip"><i class="bi bi-geo-alt" /> {{ selectedJob.location }}</span>
-                  <span class="result-meta-chip"><i class="bi bi-briefcase" /> {{ selectedJob.category }}</span>
-                  <span class="result-meta-chip"><i class="bi bi-clock" /> {{ selectedJob.type }}</span>
-                  <span class="result-meta-chip"><i class="bi bi-people" /> {{ selectedJob.vacancies }} Vacancies</span>
-                </p>
+                <div class="detail-head-copy">
+                  <div class="detail-head-badges">
+                    <span class="result-status-inline"><i class="bi bi-dot" /> Open</span>
+                    <span class="result-posted-inline"><i class="bi bi-clock-history" /> {{ String(selectedJob.postedDate).replace('Posted: ', '') }}</span>
+                  </div>
+                  <h2>{{ selectedJob.title }}</h2>
+                  <p class="result-company-line"><i class="bi bi-building" /> <span>{{ selectedJob.companyName }}</span></p>
+                  <p class="detail-meta-inline">
+                    <span class="result-meta-chip"><i class="bi bi-geo-alt" /> {{ selectedJob.location }}</span>
+                    <span class="result-meta-chip"><i class="bi bi-briefcase" /> {{ selectedJob.category }}</span>
+                    <span class="result-meta-chip"><i class="bi bi-clock" /> {{ selectedJob.type }}</span>
+                    <span class="result-meta-chip"><i class="bi bi-people" /> {{ selectedJob.vacancies }} Vacancies</span>
+                  </p>
+                </div>
               </div>
+              <button type="button" class="detail-view-map-btn">
+                <i class="bi bi-map" /> View Map
+              </button>
             </div>
-            <button type="button" class="detail-view-map-btn">
-              <i class="bi bi-map" /> View Map
-            </button>
           </div>
-        </div>
-        <div class="detail-body">
-          <section class="detail-panel">
-            <h3><i class="bi bi-file-text" /> Job Description</h3>
-            <p>{{ selectedJob.description }}</p>
-          </section>
-          <div class="detail-panels">
+          <div class="detail-body">
             <section class="detail-panel">
-              <h3><i class="bi bi-check2-circle" /> Qualifications</h3>
-              <ul class="detail-list">
-                <li v-for="item in (selectedJob.qualifications.length ? selectedJob.qualifications : ['No qualifications provided.'])" :key="item"><i class="bi bi-dot" /> <span>{{ item }}</span></li>
-              </ul>
+              <h3><i class="bi bi-file-text" /> Job Description</h3>
+              <p>{{ selectedJob.description }}</p>
             </section>
-            <section class="detail-panel">
-              <h3><i class="bi bi-list-task" /> Responsibilities</h3>
-              <ul class="detail-list">
-                <li v-for="item in (selectedJob.responsibilities.length ? selectedJob.responsibilities : ['No responsibilities provided.'])" :key="item"><i class="bi bi-dot" /> <span>{{ item }}</span></li>
-              </ul>
-            </section>
+            <div class="detail-stat-grid">
+              <section class="detail-stat-card detail-stat-card--accent">
+                <p class="detail-stat-card__label">Salary Range</p>
+                <p class="detail-stat-card__value">{{ selectedJob.salary }}</p>
+              </section>
+              <section class="detail-stat-card">
+                <p class="detail-stat-card__label">Suitable For</p>
+                <p class="detail-stat-card__fit">
+                  <i class="bi bi-universal-access-circle" />
+                  <span>{{ selectedJob.disabilityFit }}</span>
+                </p>
+              </section>
+            </div>
+            <div class="detail-panels">
+              <section class="detail-panel">
+                <h3><i class="bi bi-check2-circle" /> Qualifications</h3>
+                <ul class="detail-list">
+                  <li v-for="item in (selectedJob.qualifications.length ? selectedJob.qualifications : ['No qualifications provided.'])" :key="item"><i class="bi bi-dot" /> <span>{{ item }}</span></li>
+                </ul>
+              </section>
+              <section class="detail-panel">
+                <h3><i class="bi bi-list-task" /> Responsibilities</h3>
+                <ul class="detail-list">
+                  <li v-for="item in (selectedJob.responsibilities.length ? selectedJob.responsibilities : ['No responsibilities provided.'])" :key="item"><i class="bi bi-dot" /> <span>{{ item }}</span></li>
+                </ul>
+              </section>
+            </div>
+            <div class="detail-actions">
+              <button type="button" class="action-btn detail-secondary-btn" @click="saveJob(selectedJob)">
+                <i class="bi bi-bookmark" />
+                <span>Save</span>
+              </button>
+              <button type="button" class="action-btn detail-primary-btn" @click="applyToJob(selectedJob)">
+                <i class="bi bi-send" />
+                <span>Apply Now</span>
+              </button>
+            </div>
+            <p class="detail-vacancy-note">
+              <i class="bi bi-people" />
+              <span>{{ selectedJob.vacancies }} Vacancies Available</span>
+            </p>
           </div>
-          <div class="detail-actions">
-            <button type="button" class="action-btn detail-secondary-btn" @click="saveJob(selectedJob)">Save</button>
-            <button type="button" class="action-btn detail-primary-btn" @click="applyToJob(selectedJob)">Apply Now</button>
-          </div>
-        </div>
-      </article>
-    </div>
+        </article>
+      </div>
+    </Transition>
 
     <footer id="privacy" class="search-landing-footer">
       <div class="search-landing-footer__inner">
@@ -906,5 +1060,399 @@ onBeforeUnmount(() => {
 .search-landing-nav__cta:focus-visible::after {
   opacity: 1;
   transform: translateX(540%) skewX(-22deg);
+}
+
+.results-search-field-select,
+.results-filter-select {
+  position: relative;
+  padding: 0;
+  overflow: visible;
+}
+
+.results-dropdown__trigger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.7rem;
+  width: 100%;
+  min-height: 3.25rem;
+  padding: 0 0.95rem;
+  border: 0;
+  border-radius: inherit;
+  background: transparent;
+  color: #24332b;
+  cursor: pointer;
+  font: inherit;
+  text-align: left;
+}
+
+.results-dropdown__value {
+  min-width: 0;
+  overflow: hidden;
+  color: #7b8881;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.results-dropdown__value--filled {
+  color: #24332b;
+}
+
+.results-dropdown--open {
+  border-color: rgba(17, 68, 47, 0.38);
+  box-shadow: 0 0 0 4px rgba(17, 68, 47, 0.08);
+}
+
+.results-dropdown--open .results-dropdown__trigger > .bi {
+  transform: rotate(180deg);
+}
+
+.results-dropdown__trigger > .bi {
+  transition: transform 0.2s ease, color 0.2s ease;
+}
+
+.results-dropdown__menu {
+  position: absolute;
+  top: calc(100% + 0.5rem);
+  left: 0;
+  z-index: 20;
+  display: grid;
+  gap: 0.28rem;
+  width: max-content;
+  min-width: max(100%, 18rem);
+  max-width: min(34rem, calc(100vw - 2rem));
+  max-height: 18rem;
+  padding: 0.5rem;
+  overflow-y: auto;
+  border: 1px solid rgba(214, 226, 219, 0.96);
+  border-radius: 1rem;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.99) 0%, rgba(246, 250, 247, 0.99) 100%);
+  box-shadow: 0 24px 44px rgba(23, 35, 29, 0.14);
+}
+
+.results-dropdown--category .results-dropdown__menu {
+  max-width: min(22rem, calc(100vw - 2rem));
+}
+
+.results-dropdown--disability .results-dropdown__menu {
+  min-width: max(100%, 24rem);
+}
+
+.results-dropdown--barangay .results-dropdown__menu {
+  min-width: max(100%, 20rem);
+  max-width: min(24rem, calc(100vw - 2rem));
+}
+
+.results-dropdown__option {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  width: 100%;
+  padding: 0.8rem 0.85rem;
+  border: 1px solid transparent;
+  border-radius: 0.82rem;
+  background: transparent;
+  color: #22332a;
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.92rem;
+  font-weight: 600;
+  line-height: 1.35;
+  text-align: left;
+  transition: transform 0.18s ease, border-color 0.18s ease, background-color 0.18s ease, color 0.18s ease;
+}
+
+.results-dropdown__option:hover {
+  transform: translateY(-1px);
+  border-color: rgba(192, 210, 199, 0.96);
+  background: #f4faf6;
+  color: #11442f;
+}
+
+.results-dropdown__option--active {
+  border-color: rgba(33, 116, 76, 0.18);
+  background: linear-gradient(180deg, rgba(234, 246, 239, 0.98) 0%, rgba(225, 242, 232, 0.98) 100%);
+  color: #11442f;
+}
+
+.results-dropdown__option-mark {
+  position: relative;
+  width: 0.95rem;
+  height: 0.95rem;
+  border: 1.5px solid rgba(113, 132, 121, 0.48);
+  border-radius: 999px;
+  background: #ffffff;
+  flex: 0 0 0.95rem;
+}
+
+.results-dropdown__option--active .results-dropdown__option-mark {
+  border-color: #196a43;
+}
+
+.results-dropdown__option--active .results-dropdown__option-mark::after {
+  content: "";
+  position: absolute;
+  inset: 2px;
+  border-radius: inherit;
+  background: linear-gradient(135deg, #196a43 0%, #2e8a5d 100%);
+}
+
+.results-dropdown-enter-active,
+.results-dropdown-leave-active {
+  transition: opacity 0.18s ease, transform 0.18s ease;
+}
+
+.results-dropdown-enter-from,
+.results-dropdown-leave-to {
+  opacity: 0;
+  transform: translateY(-8px);
+}
+
+@media (max-width: 900px) {
+  .results-dropdown__menu {
+    width: auto;
+    min-width: 100%;
+    max-width: none;
+  }
+}
+
+.detail-modal-overlay {
+  padding: 0;
+  place-items: stretch;
+  justify-items: end;
+  align-items: stretch;
+  background: rgba(8, 20, 14, 0.44);
+  backdrop-filter: blur(7px);
+}
+
+.detail-modal.detail-modal--drawer {
+  width: min(54rem, 52vw);
+  max-width: min(54rem, calc(100vw - 1.2rem));
+  height: 100vh;
+  max-height: 100vh;
+  margin-left: auto;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  border-radius: 0;
+  background: #eff4ef;
+  box-shadow: -28px 0 60px rgba(0, 0, 0, 0.18);
+}
+
+.detail-head {
+  padding: 1.1rem 1.1rem 0;
+}
+
+.detail-head-card {
+  padding: 1.1rem;
+  border-radius: 0;
+}
+
+.detail-body {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-start;
+  padding: 1rem 1.1rem 1.2rem;
+}
+
+.detail-panel {
+  border-radius: 0;
+  border-color: #dce6e0;
+  background: #ffffff;
+}
+
+.detail-panel h3 {
+  color: #1f2d25;
+  font-size: 0.98rem;
+  font-weight: 700;
+}
+
+.detail-list li {
+  gap: 0.6rem;
+  color: #5f6b65;
+}
+
+.detail-list li .bi {
+  color: #1b8a54;
+}
+
+.detail-stat-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.85rem;
+}
+
+.detail-stat-card {
+  border: 1px solid #d8e7dd;
+  border-radius: 0;
+  background: #f9fbfa;
+  padding: 1rem;
+}
+
+.detail-stat-card--accent {
+  background: #f6fbf7;
+}
+
+.detail-stat-card__label {
+  margin: 0;
+  color: #7b8781;
+  font-size: 0.74rem;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+}
+
+.detail-stat-card__value {
+  margin: 0.65rem 0 0;
+  color: #1b8a54;
+  font-size: 1.2rem;
+  font-weight: 800;
+}
+
+.detail-stat-card__fit {
+  margin: 0.65rem 0 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55rem;
+  color: #24332b;
+  font-size: 1rem;
+  font-weight: 700;
+}
+
+.detail-stat-card__fit .bi {
+  color: #1b8a54;
+}
+
+.detail-actions {
+  position: sticky;
+  bottom: 0;
+  z-index: 3;
+  margin-top: auto;
+  padding: 0.9rem 0 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.75rem;
+  background: linear-gradient(180deg, rgba(239, 244, 239, 0) 0%, rgba(239, 244, 239, 0.96) 28%, #eff4ef 100%);
+}
+
+.action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.55rem;
+}
+
+.detail-secondary-btn {
+  border-color: #dbe4de;
+  background: #ffffff;
+  color: #2f3f38;
+}
+
+.detail-primary-btn {
+  background: #1b8a54;
+  border-color: #1b8a54;
+  box-shadow: none;
+}
+
+.detail-vacancy-note {
+  margin: 0.95rem 0 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  color: #70807a;
+  font-size: 0.86rem;
+}
+
+.detail-vacancy-note .bi {
+  color: #7b59d1;
+}
+
+.detail-close-btn {
+  cursor: pointer;
+  transition: transform 0.22s ease, box-shadow 0.22s ease, background-color 0.22s ease;
+}
+
+.detail-close-btn .bi {
+  display: inline-flex;
+  transition: transform 0.26s ease, color 0.22s ease;
+}
+
+.detail-close-btn:hover {
+  transform: translateY(-1px);
+  background: #f7faf8;
+  box-shadow: 0 12px 22px rgba(23, 35, 29, 0.08);
+}
+
+.detail-close-btn:hover .bi {
+  transform: rotate(90deg);
+  color: #1b8a54;
+}
+
+.detail-drawer-enter-active,
+.detail-drawer-leave-active {
+  transition: opacity 0.28s ease;
+}
+
+.detail-drawer-enter-active .detail-modal--drawer,
+.detail-drawer-leave-active .detail-modal--drawer {
+  transition: transform 0.34s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.28s ease;
+}
+
+.detail-drawer-enter-from,
+.detail-drawer-leave-to {
+  opacity: 0;
+}
+
+.detail-drawer-enter-from .detail-modal--drawer,
+.detail-drawer-leave-to .detail-modal--drawer {
+  transform: translateX(100%);
+  opacity: 0.92;
+}
+
+@media (max-width: 1100px) {
+  .detail-modal.detail-modal--drawer {
+    width: min(100%, 42rem);
+  }
+}
+
+@media (max-width: 900px) {
+  .detail-modal.detail-modal--drawer {
+    width: min(100%, 100vw);
+    max-width: 100vw;
+    border-radius: 0;
+    height: min(88vh, 100vh);
+    max-height: min(88vh, 100vh);
+    margin-top: auto;
+  }
+
+  .detail-modal-overlay {
+    align-items: end;
+  }
+
+  .detail-stat-grid,
+  .detail-actions {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 640px) {
+  .detail-modal.detail-modal--drawer {
+    width: 100vw;
+    max-width: 100vw;
+    height: 92vh;
+    max-height: 92vh;
+    border-radius: 0;
+  }
+
+  .detail-head,
+  .detail-body {
+    padding-left: 0.8rem;
+    padding-right: 0.8rem;
+  }
+
+  .detail-head-card {
+    padding: 0.95rem;
+  }
 }
 </style>

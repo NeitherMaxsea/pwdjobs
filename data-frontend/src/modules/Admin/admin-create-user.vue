@@ -10,6 +10,8 @@ const isSubmitting = ref(false)
 const formError = ref('')
 const successMessage = ref('')
 const submitProgress = ref(0)
+const applicantPwdIdFrontFile = ref(null)
+const applicantPwdIdBackFile = ref(null)
 
 const businessForm = ref({
   companyName: '',
@@ -43,13 +45,13 @@ const activeForm = computed(() => (
 ))
 
 const sheetTitle = computed(() => (
-  accountType.value === 'applicant' ? 'Personnel Data Sheet' : 'Business Account Sheet'
+  accountType.value === 'applicant' ? 'PWD Applicant Profile' : 'Business Account Sheet'
 ))
 
 const sheetCopy = computed(() => (
   accountType.value === 'applicant'
-    ? 'The information contained in this data sheet is strictly confidential and shall not be disclosed to anyone without prior consent of the individual concerned.'
-    : 'Enter the company details below to create a managed business account synced to Firebase.'
+    ? 'Enter the applicant details below to create a managed PWD applicant account.'
+    : 'Enter the company details below to create a managed business account.'
 ))
 
 const switchIndicatorStyle = computed(() => ({
@@ -87,6 +89,16 @@ const handleSameAddressChange = () => {
     : ''
 }
 
+const handleApplicantFileChange = (event, side) => {
+  const file = event?.target?.files?.[0] instanceof File ? event.target.files[0] : null
+  if (side === 'front') {
+    applicantPwdIdFrontFile.value = file
+    return
+  }
+
+  applicantPwdIdBackFile.value = file
+}
+
 const resetMessages = () => {
   formError.value = ''
   successMessage.value = ''
@@ -120,6 +132,8 @@ const resetActiveForm = () => {
       age: '',
       password: '',
     }
+    applicantPwdIdFrontFile.value = null
+    applicantPwdIdBackFile.value = null
     return
   }
 
@@ -141,6 +155,8 @@ const submitCreateUser = async () => {
     const payload = {
       accountType: accountType.value,
       ...activeForm.value,
+      pwdIdFrontFile: applicantPwdIdFrontFile.value,
+      pwdIdBackFile: applicantPwdIdBackFile.value,
     }
 
     if (accountType.value === 'applicant' && !payload.age) {
@@ -158,7 +174,7 @@ const submitCreateUser = async () => {
       || 'New account',
     ).trim()
 
-    successMessage.value = `${createdName} was created and synced to Firebase.`
+    successMessage.value = `${createdName} was created successfully.`
     resetActiveForm()
     emit('created', {
       accountType: accountType.value,
@@ -179,8 +195,7 @@ const submitCreateUser = async () => {
 
     <div class="admin-create-user__toolbar">
       <div class="admin-create-user__toolbar-copy">
-        <span class="admin-create-user__eyebrow">User Management</span>
-        <h2 class="admin-create-user__title">Create User</h2>
+
       </div>
 
       <div class="admin-create-user__switch" role="tablist" aria-label="Account type">
@@ -216,8 +231,8 @@ const submitCreateUser = async () => {
             <label class="admin-create-user__checkline">
               <input v-model="applicantForm.isNewEmployee" type="checkbox">
               <span>
-                <strong>Is this a new employee?</strong>
-                <small>Check this box if this is a new employee.</small>
+                <strong>Is this a new PWD applicant?</strong>
+                <small>Check this box if this is a newly created applicant account.</small>
               </span>
             </label>
 
@@ -327,6 +342,20 @@ const submitCreateUser = async () => {
               </label>
             </div>
 
+            <div class="admin-create-user__grid admin-create-user__grid--two">
+              <label class="admin-create-user__field admin-create-user__field--upload">
+                <span>PWD ID Front</span>
+                <input type="file" accept="image/*,.pdf" @change="handleApplicantFileChange($event, 'front')">
+                <small>{{ applicantPwdIdFrontFile?.name || 'Upload the front side of the PWD ID' }}</small>
+              </label>
+
+              <label class="admin-create-user__field admin-create-user__field--upload">
+                <span>PWD ID Back</span>
+                <input type="file" accept="image/*,.pdf" @change="handleApplicantFileChange($event, 'back')">
+                <small>{{ applicantPwdIdBackFile?.name || 'Upload the back side of the PWD ID' }}</small>
+              </label>
+            </div>
+
             <label class="admin-create-user__field">
               <span>Password*</span>
               <input v-model="applicantForm.password" type="password" minlength="6" placeholder="Enter password" required>
@@ -371,9 +400,11 @@ const submitCreateUser = async () => {
 
       <div class="admin-create-user__actions">
         <button type="button" class="admin-create-user__ghost" :disabled="isSubmitting" @click="resetActiveForm">
+          <i class="bi bi-eraser" aria-hidden="true" />
           Clear
         </button>
         <button type="submit" class="admin-create-user__submit" :disabled="isSubmitting">
+          <i class="bi bi-person-plus" aria-hidden="true" />
           {{ isSubmitting ? 'Creating...' : 'Create User' }}
         </button>
       </div>
@@ -392,16 +423,6 @@ const submitCreateUser = async () => {
   align-items: end;
   justify-content: space-between;
   gap: 1rem;
-}
-
-.admin-create-user__eyebrow {
-  display: inline-block;
-  margin-bottom: 0.22rem;
-  color: #737985;
-  font-size: 0.72rem;
-  font-weight: 700;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
 }
 
 .admin-create-user__toolbar h2 {
@@ -572,6 +593,10 @@ const submitCreateUser = async () => {
   pointer-events: none;
 }
 
+.admin-create-user__field--upload {
+  align-content: start;
+}
+
 .admin-create-user__field span {
   color: #1f2937;
   font-size: 0.74rem;
@@ -658,31 +683,50 @@ const submitCreateUser = async () => {
 
 .admin-create-user__ghost,
 .admin-create-user__submit {
-  min-height: 2.3rem;
-  padding: 0.55rem 0.9rem;
-  border-radius: 0.5rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  min-height: 2.45rem;
+  padding: 0.55rem 1rem;
+  border-radius: 0.82rem;
   cursor: pointer;
   font: inherit;
-  font-size: 0.8rem;
-  font-weight: 700;
+  font-size: 0.76rem;
+  font-weight: 800;
+  box-shadow: 0 8px 18px rgba(15, 23, 42, 0.08);
+  transition: transform 0.16s ease, box-shadow 0.16s ease, border-color 0.16s ease, background 0.16s ease, color 0.16s ease;
+}
+
+.admin-create-user__ghost i,
+.admin-create-user__submit i {
+  font-size: 0.82rem;
 }
 
 .admin-create-user__ghost {
-  border: 1px solid #d7dce3;
-  background: #ffffff;
-  color: #374151;
+  border: 1px solid #d7dfd9;
+  background: linear-gradient(180deg, #ffffff 0%, #f6f9f7 100%);
+  color: #305141;
 }
 
 .admin-create-user__submit {
-  border: 1px solid #111827;
-  background: #111827;
-  color: #ffffff;
+  border: 1px solid #cfe6d7;
+  background: linear-gradient(180deg, #ffffff 0%, #eef8f2 100%);
+  color: #1f6f46;
+}
+
+.admin-create-user__ghost:hover,
+.admin-create-user__submit:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 12px 22px rgba(15, 23, 42, 0.12);
 }
 
 .admin-create-user__ghost:disabled,
 .admin-create-user__submit:disabled {
   opacity: 0.6;
   cursor: not-allowed;
+  transform: none;
+  box-shadow: none;
 }
 
 @media (max-width: 980px) {

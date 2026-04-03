@@ -29,11 +29,11 @@ const roleCards = computed(() => [
   },
   {
     key: 'employer',
-    title: 'Employer',
+    title: 'Business',
     description: 'Use this account to post jobs and review applicants.',
     preview: employerPreview,
     activeVisual: employerPreview,
-    cta: 'Continue as Employer',
+    cta: 'Continue as Business',
     benefits: [
       'Create and manage job posts',
       'Review applicant records',
