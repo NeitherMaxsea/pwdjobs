@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import logoPwd from '@/assets/logo-pwd.png'
 import pwdWordmark from '@/assets/pwdlogo.png'
-import { getPublicJobs } from '@/lib/jobs'
+import { subscribeToPublicJobs } from '@/lib/jobs'
 import { mediaUrl } from '@/lib/media'
 
 const router = useRouter()
@@ -28,11 +28,11 @@ const quickFilters = ref({
 })
 
 let searchTimer
-let refreshTimer
 let onScrollHandler
 let onKeydownHandler
 let onDocClickHandler
 let loginTimer
+let stopJobsFeedSync = () => {}
 
 const disabilityOptions = [
   'Autism',
@@ -138,7 +138,7 @@ function mapJobRecordToSearchJob(raw) {
   const id = String(raw?.id || '').trim()
   const title = String(raw?.title || '').trim()
   if (!id || !title) return null
-  const status = String(raw?.status || 'open').trim().toLowerCase() === 'closed' ? 'closed' : 'open'
+  const status = String(raw?.status || '').trim().toLowerCase()
   if (status !== 'open') return null
   const createdAtRaw = String(raw?.createdAt || raw?.created_at || '').trim()
   const createdAtMs = createdAtRaw ? Date.parse(createdAtRaw) : 0
@@ -164,23 +164,27 @@ function mapJobRecordToSearchJob(raw) {
       Number.isFinite(createdAtMs) && createdAtMs > 0
         ? `Posted: ${new Date(createdAtMs).toLocaleDateString('en-US', { month: 'short', day: '2-digit', year: 'numeric' })}`
         : `Posted: ${new Date().toLocaleDateString('en-US', { month: 'short', day: '2-digit', year: 'numeric' })}`,
-    status,
+    status: 'open',
   }
 }
 
-async function startJobsFeed(withSkeleton = true) {
-  if (withSkeleton) jobsLoading.value = true
-  window.setTimeout(async () => {
-    try {
-      const rows = await getPublicJobs()
-      const mappedRows = (Array.isArray(rows) ? rows : []).map(mapJobRecordToSearchJob).filter(Boolean)
-      allJobs.value = mappedRows
-    } catch {
-      allJobs.value = []
-    } finally {
-      if (withSkeleton) jobsLoading.value = false
-    }
-  }, 220)
+function applyJobsFeed(rows = []) {
+  allJobs.value = (Array.isArray(rows) ? rows : []).map(mapJobRecordToSearchJob).filter(Boolean)
+  jobsLoading.value = false
+}
+
+function startJobsFeed() {
+  stopJobsFeedSync()
+  jobsLoading.value = true
+
+  stopJobsFeedSync = subscribeToPublicJobs(
+    (rows) => {
+      applyJobsFeed(rows)
+    },
+    () => {
+      applyJobsFeed([])
+    },
+  )
 }
 
 function triggerSearchLoading() {
@@ -264,8 +268,7 @@ watch(selectedBarangay, () => {
 })
 
 onMounted(() => {
-  startJobsFeed(true)
-  refreshTimer = window.setInterval(() => startJobsFeed(false), 8000)
+  startJobsFeed()
 
   let lastY = window.scrollY || 0
   onScrollHandler = () => {
@@ -291,9 +294,9 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
-  window.clearInterval(refreshTimer)
   window.clearTimeout(searchTimer)
   window.clearTimeout(loginTimer)
+  stopJobsFeedSync()
   if (onScrollHandler) window.removeEventListener('scroll', onScrollHandler)
   if (onKeydownHandler) window.removeEventListener('keydown', onKeydownHandler)
   if (onDocClickHandler) document.removeEventListener('click', onDocClickHandler)
