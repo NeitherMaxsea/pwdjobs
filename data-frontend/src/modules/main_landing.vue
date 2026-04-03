@@ -6,7 +6,7 @@ import heroBackground from '@/assets/better02.jpg'
 import heroBackgroundPrimary from '@/assets/bettert01.png'
 import logoPwd from '@/assets/logo-pwd.png'
 import pwdWordmark from '@/assets/pwdlogo.png'
-import { getPublicJobs } from '@/lib/jobs'
+import { subscribeToPublicJobs } from '@/lib/jobs'
 
 // Main landing page state
 const router = useRouter()
@@ -40,6 +40,7 @@ let heroSearchNavigateTimeout
 let loginNavigateTimeout
 let featuredJobDetailsTimeout
 let hasResolvedInitialLoading = false
+let stopPublicJobsSync = () => {}
 
 // Scroll and parallax behavior
 const setScrollY = () => {
@@ -294,7 +295,7 @@ const onboardingSteps = [
 
 const mapJobRecordToFeaturedJob = (raw) => {
   const status = String(raw?.status || '').trim().toLowerCase()
-  if (status && !['open', 'approved', 'published', 'active'].includes(status)) return null
+  if (status !== 'open') return null
 
   const title = String(raw?.title || raw?.jobTitle || raw?.job_title || raw?.position || '').trim()
   if (!title) return null
@@ -334,25 +335,31 @@ const mapJobRecordToFeaturedJob = (raw) => {
   }
 }
 
-const loadFeaturedJobs = async () => {
-  try {
-    const rows = await getPublicJobs()
-    const mappedJobs = Array.isArray(rows)
-      ? rows
-          .map((row) => mapJobRecordToFeaturedJob(row))
-          .filter(Boolean)
-          .sort((left, right) => right.createdAtMs - left.createdAtMs)
-      : []
+const applyFeaturedJobs = (rows = []) => {
+  featuredJobPosts.value = Array.isArray(rows)
+    ? rows
+        .map((row) => mapJobRecordToFeaturedJob(row))
+        .filter(Boolean)
+        .sort((left, right) => right.createdAtMs - left.createdAtMs)
+    : []
+  isFeaturedJobsLoading.value = false
 
-    featuredJobPosts.value = mappedJobs
-  } catch {
-    featuredJobPosts.value = []
-  } finally {
-    isFeaturedJobsLoading.value = false
-    if (selectedFeaturedJobIndex.value >= featuredJobs.value.length) {
-      selectedFeaturedJobIndex.value = 0
-    }
+  if (selectedFeaturedJobIndex.value >= featuredJobs.value.length) {
+    selectedFeaturedJobIndex.value = 0
   }
+}
+
+const startFeaturedJobsSync = () => {
+  stopPublicJobsSync()
+  isFeaturedJobsLoading.value = true
+  stopPublicJobsSync = subscribeToPublicJobs(
+    (rows) => {
+      applyFeaturedJobs(rows)
+    },
+    () => {
+      applyFeaturedJobs([])
+    },
+  )
 }
 
 const selectFeaturedJob = (index, options = {}) => {
@@ -519,7 +526,7 @@ onMounted(() => {
   document.addEventListener('click', handleDocumentClick)
   document.body.style.overflow = 'hidden'
   featuredJobPosts.value = []
-  void loadFeaturedJobs()
+  startFeaturedJobsSync()
   hasResolvedInitialLoading = false
 
   if (document.readyState === 'complete') {
@@ -550,6 +557,7 @@ onBeforeUnmount(() => {
   window.clearTimeout(heroSearchNavigateTimeout)
   window.clearTimeout(loginNavigateTimeout)
   window.clearTimeout(featuredJobDetailsTimeout)
+  stopPublicJobsSync()
   revealObserver?.disconnect()
   revealObserver = null
   document.body.style.overflow = ''

@@ -4,13 +4,27 @@ import { useRouter } from 'vue-router'
 import pwdLogo from '@/assets/logo-pwd.png'
 import gcashPaymentLogo from '@/assets/gcash-payment.png'
 import masterCardLogo from '@/assets/master-card.png'
-import { clearAuthSession, getAccountApprovalStatus, getStoredAuthUser } from '@/lib/auth'
+import {
+  clearAuthSession,
+  createBusinessWorkspaceUserAccount,
+  getAccountApprovalStatus,
+  getStoredAuthUser,
+  refreshStoredAuthUserProfile,
+  saveBusinessWorkspacePermissions,
+  syncBusinessWorkspaceUserDirectory,
+  subscribeToBusinessWorkspaceUsers,
+  subscribeToStoredAuthUserProfile,
+} from '@/lib/auth'
 import {
   ADMIN_PLAN_CATALOG_STORAGE_KEY,
-  DEFAULT_PREMIUM_MODULE_ACCESS,
   normalizePlanRecord,
-  resolvePremiumPlanRecord,
 } from '@/lib/business_plan_access'
+import {
+  createBusinessJobPost,
+  deleteBusinessJobPost,
+  subscribeToWorkspaceJobs,
+  updateBusinessJobPost,
+} from '@/lib/jobs'
 import 'flag-icons/css/flag-icons.min.css'
 
 const router = useRouter()
@@ -20,7 +34,11 @@ const ADMIN_PAYMENT_HISTORY_STORAGE_KEY = 'adminPaymentHistory'
 const BUSINESS_SUBSCRIPTION_STATE_STORAGE_KEY = 'businessSubscriptionState'
 const BUSINESS_PREMIUM_NAV_SEEN_STORAGE_KEY = 'businessPremiumNavSeen'
 const BUSINESS_PROFILE_STATE_STORAGE_KEY = 'businessProfileState'
+const BUSINESS_ROLE_PERMISSION_STATE_STORAGE_KEY = 'businessRolePermissionsState'
+const BUSINESS_ASSESSMENT_TEMPLATE_STATE_STORAGE_KEY = 'businessAssessmentTemplateState'
+const BUSINESS_TRAINING_TEMPLATE_STATE_STORAGE_KEY = 'businessTrainingTemplateState'
 const PREMIUM_SUBSCRIPTION_AMOUNT = 'PHP 1,400.00'
+const BUSINESS_USER_MANAGEMENT_STATE_STORAGE_KEY = 'businessUserManagementState'
 const PHONE_COUNTRIES = [
   { code: 'PH', dial: '+63', name: 'Philippines' },
   { code: 'AU', dial: '+61', name: 'Australia' },
@@ -45,7 +63,10 @@ const PHONE_COUNTRIES = [
   { code: 'VN', dial: '+84', name: 'Vietnam' },
 ]
 const authUser = ref(null)
-const activeSection = ref('subscriptions')
+const isSavingPermissionRoles = ref(false)
+const isWorkspaceUserDirectoryLoading = ref(false)
+const workspaceUserDirectorySyncMessage = ref('')
+const activeSection = ref('dashboard')
 const isProfileMenuOpen = ref(false)
 const isLogoutSubmitting = ref(false)
 const isLogoutConfirmOpen = ref(false)
@@ -66,12 +87,14 @@ const subscriptionView = ref('plans')
 const selectedCheckoutPlanId = ref('free-trial')
 const selectedPaymentMethod = ref('gcash')
 const paymentStep = ref(1)
-const paymentToast = ref({
+const createPaymentToastState = () => ({
   visible: false,
   title: '',
   message: '',
   tone: 'error',
+  actions: [],
 })
+const paymentToast = ref(createPaymentToastState())
 const paymentContactCountryCode = ref('PH')
 const isPaymentContactCountryDropdownOpen = ref(false)
 const paymentContactCountryDropdownRef = ref(null)
@@ -102,10 +125,14 @@ const premiumWelcomeGuideStep = ref(0)
 const premiumWelcomeGuideMode = ref('paid')
 const premiumGuideTargetRect = ref(null)
 const activeSidebarGroup = ref('dashboard')
+let stopAuthUserProfileSync = () => {}
+let stopWorkspaceUserDirectorySync = () => {}
 
-const premiumAssessmentItems = [
+const premiumNavigationItems = [
+  { id: 'assessment-management', label: 'Assessment Management', icon: 'bi bi-ui-checks-grid' },
+  { id: 'applicant-score', label: 'Applicant Score', icon: 'bi bi-bar-chart-fill' },
+  { id: 'interview-scheduling', label: 'Interview Scheduling', icon: 'bi bi-calendar-event-fill' },
   { id: 'training-templates', label: 'Training Templates', icon: 'bi bi-journal-text' },
-  { id: 'assessment-templates', label: 'Assessment Templates', icon: 'bi bi-ui-checks-grid' },
 ]
 const premiumCelebrationPieces = ['one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight']
 
@@ -122,17 +149,11 @@ const restoreAdminPlanCatalog = () => {
   adminPlanCatalog.value = readAdminPlanCatalog()
 }
 
-const activePremiumPlanRecord = computed(() => resolvePremiumPlanRecord(adminPlanCatalog.value))
-const allowedPremiumModuleIds = computed(() => {
-  if (activeSubscriptionPlan.value !== 'premium') return []
-  if (!activePremiumPlanRecord.value) return [...DEFAULT_PREMIUM_MODULE_ACCESS]
-  return activePremiumPlanRecord.value.moduleAccess
-})
-
-const isBusinessModuleAllowed = (moduleId) => allowedPremiumModuleIds.value.includes(moduleId)
-
-const premiumSidebarGroups = computed(() => {
-  const visibleAssessmentItems = premiumAssessmentItems.filter((item) => isBusinessModuleAllowed(item.id))
+const sidebarGroups = computed(() => {
+  const isPremiumNavItemNew = (id) =>
+    activeSubscriptionPlan.value === 'premium'
+    && premiumNavigationItems.some((item) => item.id === id)
+    && !seenPremiumNavItems.value.includes(id)
 
   return [
     {
@@ -144,100 +165,103 @@ const premiumSidebarGroups = computed(() => {
       ],
     },
     {
-      id: 'user-management',
-      label: 'User Management',
-      icon: 'bi bi-people-fill',
+      id: 'recruitment',
+      label: 'Recruitment',
+      icon: 'bi bi-briefcase-fill',
       items: [
-        { id: 'user-management', label: 'User Management' },
-        { id: 'create-employee', label: 'Create Employee' },
-      ],
-    },
-    {
-      id: 'permission-rules',
-      label: 'Permission Rules',
-      icon: 'bi bi-shield-lock-fill',
-      items: [
-        { id: 'permission-rules', label: 'Permission Rules' },
-        { id: 'role-access', label: 'Role Access' },
-      ],
-    },
-    {
-      id: 'attendance-monitoring',
-      label: 'Attendance Monitoring',
-      icon: 'bi bi-clipboard-data-fill',
-      items: [
-        { id: 'attendance-monitoring', label: 'Attendance Monitoring' },
-        { id: 'attendance-reports', label: 'Attendance Reports' },
+        { id: 'job-posting', label: 'Job Posting' },
+        { id: 'applicant-management', label: 'Applicant Management' },
       ],
     },
     {
       id: 'assessment',
       label: 'Assessment',
       icon: 'bi bi-ui-checks-grid',
-      isNew: visibleAssessmentItems.some((assessmentItem) => !seenPremiumNavItems.value.includes(assessmentItem.id)),
-      items: visibleAssessmentItems.map((item) => ({
-        id: item.id,
-        label: item.label,
-        isNew: !seenPremiumNavItems.value.includes(item.id),
-      })),
+      items: [
+        {
+          id: 'assessment-management',
+          label: 'Assessment Management',
+          isNew: isPremiumNavItemNew('assessment-management'),
+        },
+        {
+          id: 'applicant-score',
+          label: 'Applicant Score',
+          isNew: isPremiumNavItemNew('applicant-score'),
+        },
+      ],
+    },
+    {
+      id: 'interview',
+      label: 'Interview',
+      icon: 'bi bi-calendar-event-fill',
+      items: [
+        {
+          id: 'interview-scheduling',
+          label: 'Interview Scheduling',
+          isNew: isPremiumNavItemNew('interview-scheduling'),
+        },
+      ],
+    },
+    {
+      id: 'training',
+      label: 'Training',
+      icon: 'bi bi-journal-richtext',
+      items: [
+        {
+          id: 'training-templates',
+          label: 'Training Templates',
+          isNew: isPremiumNavItemNew('training-templates'),
+        },
+      ],
+    },
+    {
+      id: 'employees',
+      label: 'User Management',
+      icon: 'bi bi-people-fill',
+      items: [
+        { id: 'create-user', label: 'Create User' },
+        { id: 'add-employee', label: 'Add Employee' },
+      ],
+    },
+    {
+      id: 'permissions',
+      label: 'Permissions',
+      icon: 'bi bi-shield-lock-fill',
+      items: [
+        { id: 'permissions', label: 'Permissions' },
+      ],
     },
   ]
     .map((group) => ({
       ...group,
-      items: (group.items || []).filter((item) => isBusinessModuleAllowed(item.id)),
+      items: group.id === 'dashboard'
+        ? group.items
+        : group.items.filter((item) =>
+          item.id === 'training-templates'
+            ? canViewTrainingWorkspace.value
+            : canViewBusinessModule(item.id),
+        ),
     }))
-    .filter((group) => group.items.length > 0)
+    .filter((group) => group.id === 'dashboard' || group.items.length)
 })
 
-const sidebarGroups = computed(() => {
-  if (activeSubscriptionPlan.value !== 'premium') {
-    return [
-      {
-        id: 'subscriptions',
-        label: 'Subscriptions',
-        icon: 'bi bi-credit-card-2-front-fill',
-        items: [{ id: 'subscriptions', label: 'Subscriptions' }],
-      },
-    ]
+const currentSidebarGroup = computed(() => {
+  if (activeSection.value === 'profile') {
+    return { id: 'profile', label: 'Edit Profile', items: [] }
   }
 
-  if (!premiumSidebarGroups.value.length) {
-    return [
-      {
-        id: 'subscriptions',
-        label: 'Subscriptions',
-        icon: 'bi bi-credit-card-2-front-fill',
-        items: [{ id: 'subscriptions', label: 'Subscriptions' }],
-      },
-    ]
+  if (activeSection.value === 'subscriptions') {
+    return { id: 'subscriptions', label: 'Settings', items: [] }
   }
 
-  return premiumSidebarGroups.value
+  return sidebarGroups.value.find((group) => group.id === activeSidebarGroup.value) || sidebarGroups.value[0]
 })
-
-const currentSidebarGroup = computed(() =>
-  sidebarGroups.value.find((group) => group.id === activeSidebarGroup.value) || sidebarGroups.value[0],
-)
 
 const currentSidebarItems = computed(() => currentSidebarGroup.value?.items || [])
-const showBusinessSidebar = computed(() => activeSubscriptionPlan.value === 'premium')
-const availablePremiumSectionIds = computed(() =>
-  premiumSidebarGroups.value.flatMap((group) => group.items.map((item) => item.id)),
+const showBusinessSidebar = computed(() => true)
+const availableSidebarSectionIds = computed(() =>
+  sidebarGroups.value.flatMap((group) => group.items.map((item) => item.id)),
 )
-
-watch(sidebarGroups, (groups) => {
-  if (!groups.length) return
-  if (!groups.some((group) => group.id === activeSidebarGroup.value)) {
-    activeSidebarGroup.value = groups[0].id
-  }
-}, { immediate: true })
-
-watch(activeSection, (nextSection) => {
-  const matchingGroup = sidebarGroups.value.find((group) => group.items.some((item) => item.id === nextSection))
-  if (matchingGroup) {
-    activeSidebarGroup.value = matchingGroup.id
-  }
-}, { immediate: true })
 
 const setSidebarLinkRef = (id, element) => {
   if (element) {
@@ -274,108 +298,96 @@ const selectedPaymentPhoneCountry = computed(() =>
   PHONE_COUNTRIES.find((country) => country.code === paymentContactCountryCode.value) || PHONE_COUNTRIES[0],
 )
 
+const staticBusinessSectionContent = {
+  'job-posting': {
+    title: 'Job Posting',
+    description: 'Create live job openings, publish them to the public landing page, and review your current business listings in one place.',
+    cards: [
+      { title: 'Create New Listing', copy: 'Prepare a new opening with role details, setup, and qualification notes.' },
+      { title: 'Manage Active Posts', copy: 'Review running vacancies and keep your listings updated for applicants.' },
+      { title: 'Post Performance', copy: 'Track how your business posts are performing and what needs attention next.' },
+    ],
+  },
+  'applicant-management': {
+    title: 'Applicant Management',
+    description: 'Review applicants, keep your shortlist clean, and move candidates forward using static mock hiring data for now.',
+    cards: [
+      { title: 'New Applicants', copy: 'Open the newest candidate submissions and review their fit for your roles.' },
+      { title: 'Shortlist Queue', copy: 'Keep promising applicants organized so the next steps are easier to manage.' },
+      { title: 'Interview Tracking', copy: 'Monitor who is ready for interview and what follow-up is still pending.' },
+    ],
+  },
+  'assessment-management': {
+    title: 'Assessment Management',
+    description: 'Organize role-based assessments, keep reusable screening flows ready, and manage mock evaluation content in one place.',
+    cards: [
+      { title: 'Assessment Library', copy: 'Keep reusable screening templates ready for different job openings and hiring stages.' },
+      { title: 'Draft Reviews', copy: 'Track assessments that still need updates before they are assigned to applicants.' },
+      { title: 'Stage Mapping', copy: 'Decide where each assessment belongs in the recruitment flow before interviews begin.' },
+    ],
+  },
+  'applicant-score': {
+    title: 'Applicant Score',
+    description: 'Review mock applicant scores, compare ranked candidates, and keep score-based decisions visible while backend scoring is still static.',
+    cards: [
+      { title: 'Score Overview', copy: 'Use placeholder scoring bands to see which applicants are closest to the next hiring step.' },
+      { title: 'Category Breakdown', copy: 'Compare mock scores for technical fit, communication, and training readiness in one summary.' },
+      { title: 'Decision Queue', copy: 'Keep high-scoring candidates grouped together so follow-up actions stay organized.' },
+    ],
+  },
+  'interview-scheduling': {
+    title: 'Interview Scheduling',
+    description: 'Plan interview slots, track assigned interviewers, and manage upcoming sessions with static scheduling data for now.',
+    cards: [
+      { title: 'Upcoming Slots', copy: 'See the interview windows that are currently open before sending invitations to applicants.' },
+      { title: 'Assigned Panel', copy: 'Track who from the hiring team is handling each interview session.' },
+      { title: 'Reschedule Queue', copy: 'Keep moved or missed interviews together so follow-up is easier to manage.' },
+    ],
+  },
+  'training-templates': {
+    title: 'Training Templates',
+    description: 'Prepare reusable onboarding and skills templates that can be assigned later once the live training flow is connected.',
+    cards: [
+      { title: 'Reusable Modules', copy: 'Prepare starter training templates you can reuse across roles and departments.' },
+      { title: 'Assigned Learning', copy: 'Organize which templates should be assigned to the right people at the right time.' },
+      { title: 'Template Library', copy: 'Keep your training content ready to launch once the dynamic workflow is wired up.' },
+    ],
+  },
+  'assign-templates': {
+    title: 'Assign Templates',
+    description: 'Match training templates to applicants or employees with a simple static workflow until assignment actions are connected.',
+    cards: [
+      { title: 'Assignment Queue', copy: 'Keep a visible list of people who are ready to receive onboarding or upskilling templates.' },
+      { title: 'Template Matching', copy: 'Pair each role with the most relevant training template before rollout starts.' },
+      { title: 'Completion Review', copy: 'Track who has been assigned content and what still needs follow-up.' },
+    ],
+  },
+  employees: {
+    title: 'User Management',
+    description: 'Review employee records, onboarding progress, and workspace access using static employee data for now.',
+    cards: [
+      { title: 'Employee Directory', copy: 'Keep your current team list visible with quick access to role and department details.' },
+      { title: 'Onboarding Status', copy: 'Track which employees still need templates, interviews, or permissions updates.' },
+      { title: 'Workspace Access', copy: 'Review who should be able to manage recruitment, assessments, and training tools.' },
+    ],
+  },
+  permissions: {
+    title: 'Permissions',
+    description: 'Control access to recruitment, assessment, interview, training, and employee tools with static permission data for now.',
+    cards: [
+      { title: 'Role Access', copy: 'Keep recruiter, interviewer, and admin access clearly separated inside the business workspace.' },
+      { title: 'View Rules', copy: 'Use View access to make a module visible in the sidebar and openable by that role.' },
+      { title: 'Edit Review', copy: 'Check who can create or update records before saving your role changes.' },
+    ],
+  },
+}
+
 const currentSection = computed(() => {
   if (activeSection.value === 'profile') {
     return {
       title: 'Edit Profile',
       description: 'Update your business account details, company information, and workspace contact data.',
       cards: [],
-    }
-  }
-
-  if (activeSection.value === 'job-post') {
-    return {
-      title: 'Job Post',
-      description: 'Create and manage business job listings with a cleaner workspace flow.',
-      cards: [
-        { title: 'Create New Listing', copy: 'Prepare a new opening with role details, setup, and qualification notes.' },
-        { title: 'Manage Active Posts', copy: 'Review running vacancies and keep your listings updated for applicants.' },
-        { title: 'Post Performance', copy: 'Track how your business posts are performing and what needs attention next.' },
-      ],
-    }
-  }
-
-  if (activeSection.value === 'user-management') {
-    return {
-      title: 'User Management',
-      description: 'Review candidate flow, shortlist strong matches, and follow interview-ready applicants.',
-      cards: [
-        { title: 'New Applicants', copy: 'Open the newest candidate submissions and review their fit for your roles.' },
-        { title: 'Shortlist Queue', copy: 'Keep promising applicants organized so the next steps are easier to manage.' },
-        { title: 'Interview Tracking', copy: 'Monitor who is ready for interview and what follow-up is still pending.' },
-      ],
-    }
-  }
-
-  if (activeSection.value === 'create-employee') {
-    return {
-      title: 'Create Employee',
-      description: 'Add a new employee profile, prepare access details, and keep your internal team setup organized.',
-      cards: [
-        { title: 'Employee Profile', copy: 'Create the employee record with complete business and contact details.' },
-        { title: 'Access Setup', copy: 'Choose what the employee can access before sending their account details.' },
-        { title: 'Team Onboarding', copy: 'Keep new employee setup simple before assigning tools and permissions.' },
-      ],
-    }
-  }
-
-  if (activeSection.value === 'permission-rules') {
-    return {
-      title: 'Permission Rules',
-      description: 'Set clear approval rules, access rules, and hiring workflow rules for your business team.',
-      cards: [
-        { title: 'Approval Rules', copy: 'Control which applicant actions need approval before the next hiring step.' },
-        { title: 'Role Access', copy: 'Keep permissions clear for recruiters, managers, and business account members.' },
-        { title: 'Workflow Rules', copy: 'Standardize how reviews, assessments, and interview steps move forward.' },
-      ],
-    }
-  }
-
-  if (activeSection.value === 'role-access') {
-    return {
-      title: 'Role Access',
-      description: 'Review role-based access for each employee and decide which tools are available in the workspace.',
-      cards: [
-        { title: 'Access Levels', copy: 'Control who can view, edit, and manage workspace tools.' },
-        { title: 'Role Assignment', copy: 'Keep employee roles matched to the right responsibilities.' },
-        { title: 'Security Review', copy: 'Check permissions before saving role updates for your team.' },
-      ],
-    }
-  }
-
-  if (activeSection.value === 'attendance-monitoring') {
-    return {
-      title: 'Attendance Monitoring',
-      description: 'Track attendance summaries, review monitoring activity, and keep employee time records organized.',
-      cards: [
-        { title: 'Daily Monitoring', copy: 'Review the latest attendance updates and watch missing or late logs.' },
-        { title: 'Shift Records', copy: 'Keep employee time-in and time-out records in one simpler workspace.' },
-        { title: 'Attendance Reports', copy: 'Check summaries faster before exporting or using them for review.' },
-      ],
-    }
-  }
-
-  if (activeSection.value === 'attendance-reports') {
-    return {
-      title: 'Attendance Reports',
-      description: 'Review summary reports, prepare attendance exports, and track employee attendance history.',
-      cards: [
-        { title: 'Daily Summary', copy: 'Open daily attendance summaries and check missing logs faster.' },
-        { title: 'Monthly Reports', copy: 'Prepare monthly attendance reporting for internal review.' },
-        { title: 'Export Ready', copy: 'Keep attendance records organized before export or payroll review.' },
-      ],
-    }
-  }
-
-  if (activeSection.value === 'assessment') {
-    return {
-      title: 'Assessment',
-      description: 'Open your available assessment tools from the sidebar and manage reusable templates for hiring.',
-      cards: [
-        { title: 'Training Templates', copy: 'Build guided template flows for onboarding, training, and skill checks.' },
-        { title: 'Assessment Templates', copy: 'Create reusable assessment sets for role-based screening and ranking.' },
-        { title: 'Template Workspace', copy: 'Choose a tool from the sidebar submenu to continue working.' },
-      ],
     }
   }
 
@@ -387,28 +399,8 @@ const currentSection = computed(() => {
     }
   }
 
-  if (activeSection.value === 'training-templates') {
-    return {
-      title: 'Training Templates',
-      description: 'Premium template tools for preparing reusable training flows for your team and applicants.',
-      cards: [
-        { title: 'Reusable Modules', copy: 'Prepare starter training templates you can reuse across roles and departments.' },
-        { title: 'Assigned Learning', copy: 'Organize which templates should be assigned to the right people at the right time.' },
-        { title: 'Premium Ready', copy: 'This premium area is now unlocked for your active trial period.' },
-      ],
-    }
-  }
-
-  if (activeSection.value === 'assessment-templates') {
-    return {
-      title: 'Assessment Templates',
-      description: 'Premium assessment tools for building reusable evaluation templates for screening and ranking applicants.',
-      cards: [
-        { title: 'Build Assessments', copy: 'Create reusable template sets for role-based hiring checks and scoring.' },
-        { title: 'Standardize Reviews', copy: 'Keep evaluations more consistent across recruiters and hiring stages.' },
-        { title: 'Template Library', copy: 'Your premium workspace now includes quick access to assessment template setup.' },
-      ],
-    }
+  if (staticBusinessSectionContent[activeSection.value]) {
+    return staticBusinessSectionContent[activeSection.value]
   }
 
   return {
@@ -451,43 +443,1748 @@ const dashboardDonutLegend = [
   { label: 'Archive', value: '10%', color: '#ff8c42' },
 ]
 
+const JOB_POSTING_BARANGAYS = [
+  'Burol I',
+  'Burol II',
+  'Burol III',
+  'Burol Main',
+  'Datu Esmael',
+  'Emmanuel Bergado I',
+  'Emmanuel Bergado II',
+  'Fatima I',
+  'Fatima II',
+  'Fatima III',
+  'H-2',
+  'Langkaan I',
+  'Langkaan II',
+  'Luzviminda I',
+  'Luzviminda II',
+  'Paliparan I',
+  'Paliparan II',
+  'Paliparan III',
+  'Salawag',
+  'Salitran I',
+  'Salitran II',
+  'Salitran III',
+  'Salitran IV',
+  'Sampaloc I',
+  'Sampaloc II',
+  'Sampaloc III',
+  'Sampaloc IV',
+  'San Agustin I',
+  'San Agustin II',
+  'San Agustin III',
+  'San Andres I',
+  'San Andres II',
+  'San Andres III',
+  'San Antonio de Padua I',
+  'San Antonio de Padua II',
+  'San Dionisio',
+  'San Esteban',
+  'San Francisco I',
+  'San Francisco II',
+  'San Isidro Labrador I',
+  'San Isidro Labrador II',
+  'San Isidro Labrador III',
+  'San Jose',
+  'San Juan',
+  'San Lorenzo Ruiz I',
+  'San Lorenzo Ruiz II',
+  'San Luis I',
+  'San Luis II',
+  'San Manuel I',
+  'San Manuel II',
+  'San Mateo',
+  'San Miguel',
+  'San Nicolas I',
+  'San Nicolas II',
+  'San Roque',
+  'Santa Cristina I',
+  'Santa Cristina II',
+  'Santa Cruz I',
+  'Santa Cruz II',
+  'Santa Fe',
+  'Santa Lucia',
+  'Santa Maria',
+  'Santo Cristo',
+  'Santo Nino I',
+  'Santo Nino II',
+  'Victoria Reyes',
+  'Zone I',
+  'Zone I-A',
+  'Zone I-B',
+  'Zone II',
+  'Zone III',
+  'Zone IV',
+]
+const JOB_POSTING_EMPLOYMENT_TYPES = ['Full-time', 'Part-time', 'Contract', 'Internship']
+const JOB_POSTING_DISABILITY_TYPES = [
+  'Physical Impairment',
+  'Visual Impairment',
+  'Hearing Impairment',
+  'Speech and Language Impairment',
+  'Intellectual Disability',
+  'Psychosocial Disability',
+  'Learning Disability',
+  'Autism Spectrum Disorder',
+  'Chronic Illness / Medical Condition',
+  'Multiple Disabilities',
+]
+const JOB_POSTING_DISABILITY_TYPES_REQUIRING_SPECIFICATION = new Set([
+  'Physical Impairment',
+  'Visual Impairment',
+  'Hearing Impairment',
+  'Speech and Language Impairment',
+  'Chronic Illness / Medical Condition',
+  'Multiple Disabilities',
+])
+const JOB_POSTING_LANGUAGE_OPTIONS = ['English', 'Filipino', 'English, Filipino', 'Filipino, English, Taglish']
+const JOB_POSTING_MAX_VACANCIES = 500
+const createJobPostingDraft = () => ({
+  title: '',
+  description: '',
+  category: '',
+  type: '',
+  location: 'Dasmarinas City',
+  barangay: '',
+  vacancies: '',
+  salaryRange: '',
+  disabilityType: '',
+  impairmentSpecification: '',
+  preferredAgeRange: '',
+  language: '',
+  qualifications: '',
+  responsibilities: '',
+  status: 'open',
+})
+const jobPostingTab = ref('create')
+const jobPostingDraft = ref(createJobPostingDraft())
+const editingJobPostId = ref('')
+const openJobPostActionMenuId = ref('')
+const jobPostPendingAction = ref({
+  jobId: '',
+  action: '',
+})
+const jobPostingCompanyNameDisplay = computed(() =>
+  String(profileForm.value.companyName || businessName.value || '').trim(),
+)
+const jobPostingPreviewStatusLabel = computed(() => normalizePostedJobStatus(jobPostingDraft.value.status))
+const jobPostingCreatedPreview = new Intl.DateTimeFormat('en-US', {
+  month: 'short',
+  day: '2-digit',
+  year: 'numeric',
+}).format(new Date())
+const jobPostingQualificationsPreview = computed(() => toJobPostingLineItems(jobPostingDraft.value.qualifications))
+const jobPostingResponsibilitiesPreview = computed(() => toJobPostingLineItems(jobPostingDraft.value.responsibilities))
+const jobPostingDisabilityTypeNeedsSpecification = computed(() =>
+  JOB_POSTING_DISABILITY_TYPES_REQUIRING_SPECIFICATION.has(String(jobPostingDraft.value.disabilityType || '').trim()),
+)
+const jobPostingSalaryPreview = computed(() => {
+  const { min: parsedMin, max: parsedMax, label } = parseJobPostingSalaryRange(jobPostingDraft.value.salaryRange)
+  if (label) return label
+  const min = parsedMin > 0 && parsedMax > 0 ? Math.min(parsedMin, parsedMax) : parsedMin
+  const max = parsedMin > 0 && parsedMax > 0 ? Math.max(parsedMin, parsedMax) : parsedMax
+  if (min > 0 && max > 0) return `PHP ${min.toLocaleString('en-US')} - PHP ${max.toLocaleString('en-US')}`
+  if (min > 0) return `PHP ${min.toLocaleString('en-US')} - Negotiable`
+  if (max > 0) return `Negotiable - PHP ${max.toLocaleString('en-US')}`
+  return 'Negotiable'
+})
+const isSavingJobPost = ref(false)
+const isPostedJobsLoading = ref(false)
+const postedJobsSyncMessage = ref('')
+const postedJobs = ref([])
+let stopWorkspaceJobsSync = () => {}
+const formatPostedJobDateLabel = (value, prefix = 'Posted') => {
+  const raw = String(value || '').trim()
+  const parsedValue = raw ? Date.parse(raw) : 0
+  if (!Number.isFinite(parsedValue) || parsedValue <= 0) return `${prefix} recently`
+
+  return `${prefix} ${new Date(parsedValue).toLocaleDateString('en-US', {
+    month: 'short',
+    day: '2-digit',
+    year: 'numeric',
+  })}`
+}
+const normalizePostedJobStatus = (status) => {
+  const normalizedStatus = String(status || '').trim().toLowerCase()
+  if (normalizedStatus === 'closed') return 'Closed'
+  if (normalizedStatus === 'draft') return 'Draft'
+  return 'Open'
+}
+const createPostedJobRecord = (record = {}) => ({
+  id: String(record.id || '').trim(),
+  title: String(record.title || '').trim() || 'Untitled job post',
+  description: String(record.description || '').trim(),
+  category: String(record.category || 'General').trim(),
+  location: String(
+    record.location
+    || [record.city, record.barangay].filter((value) => String(value || '').trim()).join(', ')
+    || 'Not specified',
+  ).trim(),
+  city: String(record.city || record.location || 'Dasmarinas City').trim(),
+  barangay: String(record.barangay || '').trim(),
+  workType: String(record.type || record.setup || 'Open').trim(),
+  setup: String(record.setup || record.type || '').trim(),
+  vacancies: Math.max(1, Number(record.vacancies || 1) || 1),
+  salary: String(record.salary || record.salaryRange || 'Negotiable').trim(),
+  salaryRange: String(record.salaryRange || record.salary || 'Negotiable').trim(),
+  disabilityType: String(record.disabilityType || '').trim(),
+  impairmentSpecification: String(record.impairmentSpecification || '').trim(),
+  preferredAgeRange: String(record.preferredAgeRange || '').trim(),
+  language: String(record.language || '').trim(),
+  qualifications: Array.isArray(record.qualifications) ? record.qualifications.map((item) => String(item || '').trim()).filter(Boolean) : [],
+  responsibilities: Array.isArray(record.responsibilities) ? record.responsibilities.map((item) => String(item || '').trim()).filter(Boolean) : [],
+  status: normalizePostedJobStatus(record.status),
+  updated: formatPostedJobDateLabel(record.updatedAt || record.updated_at || record.createdAt || record.created_at, 'Updated'),
+  posted: formatPostedJobDateLabel(record.createdAt || record.created_at || record.updatedAt || record.updated_at, 'Posted'),
+})
+const postedJobsSummary = computed(() => {
+  const openCount = postedJobs.value.filter((job) => String(job.status || '').trim().toLowerCase() === 'open').length
+  const draftCount = postedJobs.value.filter((job) => String(job.status || '').trim().toLowerCase() === 'draft').length
+  const totalVacancies = postedJobs.value.reduce(
+    (total, job) => total + (Math.max(1, Number(job.vacancies || 1) || 1)),
+    0,
+  )
+
+  return {
+    openCount,
+    draftCount,
+    totalVacancies,
+  }
+})
 const jobPostHighlights = computed(() => [
   {
-    label: activeSubscriptionPlan.value === 'premium' ? 'Active Posts' : 'Active Posts Limit',
-    value: activeSubscriptionPlan.value === 'premium' ? 'Unlimited' : '3 / 3',
+    label: 'Active Posts',
+    value: 'Unlimited',
   },
-  { label: 'Draft Listings', value: '2' },
-  { label: 'Ready To Publish', value: '1' },
+  { label: 'Live Listings', value: String(postedJobsSummary.value.openCount) },
+  { label: 'Total Vacancies', value: String(postedJobsSummary.value.totalVacancies) },
 ])
+const resolvePostedJobStatusClass = (status) => {
+  const normalizedStatus = String(status || '').trim().toLowerCase()
+  if (normalizedStatus === 'open') return 'is-open'
+  if (normalizedStatus === 'draft') return 'is-draft'
+  if (normalizedStatus === 'closed') return 'is-closed'
+  return ''
+}
+const isEditingJobPost = computed(() => Boolean(String(editingJobPostId.value || '').trim()))
+const createJobPostingDraftFromRecord = (job = {}) => ({
+  title: String(job.title || '').trim(),
+  description: String(job.description || '').trim(),
+  category: String(job.category || '').trim(),
+  type: String(job.workType || '').trim(),
+  location: String(job.city || 'Dasmarinas City').trim() || 'Dasmarinas City',
+  barangay: String(job.barangay || '').trim(),
+  vacancies: String(job.vacancies || ''),
+  salaryRange: String(job.salaryRange || job.salary || '').trim(),
+  disabilityType: String(job.disabilityType || '').trim(),
+  impairmentSpecification: String(job.impairmentSpecification || '').trim(),
+  preferredAgeRange: String(job.preferredAgeRange || '').trim(),
+  language: String(job.language || '').trim(),
+  qualifications: Array.isArray(job.qualifications) ? job.qualifications.join('\n') : '',
+  responsibilities: Array.isArray(job.responsibilities) ? job.responsibilities.join('\n') : '',
+  status: String(job.status || 'Open').trim().toLowerCase() || 'open',
+})
+const resetJobPostingDraft = () => {
+  editingJobPostId.value = ''
+  jobPostingDraft.value = createJobPostingDraft()
+}
+const closeJobPostActionMenu = () => {
+  openJobPostActionMenuId.value = ''
+}
+const toggleJobPostActionMenu = (jobId) => {
+  const normalizedJobId = String(jobId || '').trim()
+  if (!normalizedJobId || !canEditBusinessModule('job-posting')) return
 
-const jobPostActions = [
-  {
-    title: 'Create New Job Post',
-    copy: 'Start a new listing with role details, responsibilities, and application setup.',
-    icon: 'bi bi-plus-square-fill',
+  openJobPostActionMenuId.value = openJobPostActionMenuId.value === normalizedJobId ? '' : normalizedJobId
+}
+const isJobPostActionPending = (jobId, action = '') =>
+  jobPostPendingAction.value.jobId === String(jobId || '').trim()
+  && (!action || jobPostPendingAction.value.action === action)
+const startEditingJobPost = (jobId) => {
+  const normalizedJobId = String(jobId || '').trim()
+  const selectedJob = postedJobs.value.find((job) => job.id === normalizedJobId)
+
+  if (!selectedJob) {
+    showPaymentToast('That job post could not be found.', 'error')
+    return
+  }
+
+  editingJobPostId.value = normalizedJobId
+  jobPostingDraft.value = createJobPostingDraftFromRecord(selectedJob)
+  jobPostingTab.value = 'create'
+  closeJobPostActionMenu()
+}
+const cancelJobPostEditing = () => {
+  resetJobPostingDraft()
+  jobPostingTab.value = 'posted'
+}
+const updateJobPostStatus = async (jobId, nextStatus) => {
+  const normalizedJobId = String(jobId || '').trim()
+  const normalizedStatus = String(nextStatus || '').trim().toLowerCase()
+  const selectedJob = postedJobs.value.find((job) => job.id === normalizedJobId)
+
+  if (!selectedJob || !normalizedStatus) {
+    showPaymentToast('That job post could not be updated right now.', 'error')
+    return
+  }
+
+  const actionLabel = normalizedStatus === 'closed' ? 'close' : 'open'
+  const confirmMessage = normalizedStatus === 'closed'
+    ? `Close "${selectedJob.title}"? It will be hidden from the landing page until opened again.`
+    : `Open "${selectedJob.title}"? It will appear again on the landing page and public job lists.`
+  closeJobPostActionMenu()
+  showPaymentConfirmationToast({
+    title: normalizedStatus === 'closed' ? 'Close' : 'Open',
+    message: confirmMessage,
+    confirmLabel: normalizedStatus === 'closed' ? 'Close' : 'Open',
+    confirmVariant: normalizedStatus === 'closed' ? 'danger' : 'primary',
+    onConfirm: async () => {
+      try {
+        jobPostPendingAction.value = {
+          jobId: normalizedJobId,
+          action: actionLabel,
+        }
+        await updateBusinessJobPost(normalizedJobId, {
+          status: normalizedStatus,
+          workspaceOwnerId: selectedJob.workspaceOwnerId || getWorkspaceOwnerDirectoryId(),
+        })
+
+        if (editingJobPostId.value === normalizedJobId) {
+          jobPostingDraft.value = {
+            ...jobPostingDraft.value,
+            status: normalizedStatus,
+          }
+        }
+
+        showPaymentToast(
+          normalizedStatus === 'closed'
+            ? 'Job closed. It is now hidden from the public job feed.'
+            : 'Job opened. It is visible again on the public job feed.',
+          'success',
+        )
+      } catch (error) {
+        showPaymentToast(error instanceof Error ? error.message : 'Unable to update the job post status right now.', 'error')
+      } finally {
+        jobPostPendingAction.value = {
+          jobId: '',
+          action: '',
+        }
+      }
+    },
+  })
+}
+const permanentlyDeleteJobPost = async (jobId) => {
+  const normalizedJobId = String(jobId || '').trim()
+  const selectedJob = postedJobs.value.find((job) => job.id === normalizedJobId)
+
+  if (!selectedJob) {
+    showPaymentToast('That job post could not be found.', 'error')
+    return
+  }
+
+  closeJobPostActionMenu()
+  showPaymentConfirmationToast({
+    title: 'Delete Job Post',
+    message: `Delete "${selectedJob.title}" permanently? This cannot be undone.`,
+    confirmLabel: 'Delete Permanently',
+    confirmVariant: 'danger',
+    onConfirm: async () => {
+      try {
+        jobPostPendingAction.value = {
+          jobId: normalizedJobId,
+          action: 'delete',
+        }
+        await deleteBusinessJobPost(normalizedJobId, {
+          workspaceOwnerId: selectedJob.workspaceOwnerId || getWorkspaceOwnerDirectoryId(),
+        })
+
+        if (editingJobPostId.value === normalizedJobId) {
+          resetJobPostingDraft()
+          jobPostingTab.value = 'posted'
+        }
+
+        showPaymentToast('Job post deleted permanently.', 'success')
+      } catch (error) {
+        showPaymentToast(error instanceof Error ? error.message : 'Unable to delete the job post right now.', 'error')
+      } finally {
+        jobPostPendingAction.value = {
+          jobId: '',
+          action: '',
+        }
+      }
+    },
+  })
+}
+const setJobPostingDefaultTab = () => {
+  jobPostingTab.value = canEditBusinessModule('job-posting') ? 'create' : 'posted'
+}
+const toggleJobPostingTab = () => {
+  if (!canEditBusinessModule('job-posting')) {
+    jobPostingTab.value = 'posted'
+    return
+  }
+
+  if (jobPostingTab.value === 'create') {
+    jobPostingTab.value = 'posted'
+    return
+  }
+
+  resetJobPostingDraft()
+  jobPostingTab.value = 'create'
+}
+const userManagementPages = {
+  'create-user': {
+    title: 'Create User',
+    description: 'Create a login and assign a saved role.',
   },
+  'add-employee': {
+    title: 'Add Employee',
+    description: 'Link a created user to an employee profile.',
+  },
+}
+const currentUserManagementPage = computed(() =>
+  userManagementPages[activeSection.value] || userManagementPages['create-user'],
+)
+const createDefaultUserAccountDraft = () => ({
+  fullName: '',
+  gmail: '',
+  temporaryPassword: '',
+  roleId: '',
+})
+const userAccountDraft = ref(createDefaultUserAccountDraft())
+const isCreatingWorkspaceUser = ref(false)
+const createWorkspaceUserRecord = (record = {}, index = 0) => ({
+  id: String(record.id || `USR-${1001 + index}`),
+  name: String(record.name || '').trim(),
+  email: String(record.email || record.gmail || '').trim().toLowerCase(),
+  gmail: String(record.gmail || record.email || '').trim().toLowerCase(),
+  temporaryPassword: String(record.temporaryPassword || ''),
+  roleId: String(record.roleId || ''),
+  roleSnapshot:
+    (record.roleSnapshot || record.permissionRoleSnapshot) && typeof (record.roleSnapshot || record.permissionRoleSnapshot) === 'object'
+      ? JSON.parse(JSON.stringify(record.roleSnapshot || record.permissionRoleSnapshot))
+      : null,
+  status: String(record.status || 'Active'),
+  lastActive: String(
+    record.lastActive
+    || (String(record.status || 'Active') === 'Active' ? 'Account ready to log in' : 'Recently updated'),
+  ),
+})
+const createDefaultWorkspaceUsers = () => ([])
+const workspaceUserDirectory = ref(createDefaultWorkspaceUsers())
+const createDefaultEmployeeDraft = () => ({
+  linkedUserId: '',
+  fullName: '',
+  workEmail: '',
+  employmentType: '',
+  phoneNumber: '',
+  startDate: '',
+  status: 'Active',
+})
+const employeeDraft = ref(createDefaultEmployeeDraft())
+const employeeEmploymentTypeOptions = ['Full-time', 'Part-time', 'Contract']
+const employeeStatusOptions = ['Active', 'On Leave', 'Disabled']
+const createEmployeeRecord = (record = {}, index = 0) => ({
+  id: String(record.id || `EMP-${1001 + index}`),
+  linkedUserId: String(record.linkedUserId || ''),
+  name: String(record.name || '').trim(),
+  workEmail: String(record.workEmail || record.email || '').trim().toLowerCase(),
+  employmentType: String(record.employmentType || ''),
+  phoneNumber: String(record.phoneNumber || ''),
+  startDate: String(record.startDate || ''),
+  status: String(record.status || 'Active'),
+  lastActive: String(record.lastActive || 'Just now'),
+})
+const createDefaultEmployeeDirectory = () => ([])
+const employeeDirectory = ref(createDefaultEmployeeDirectory())
+const applyLinkedUserToEmployeeDraft = (linkedUserId) => {
+  const linkedUser = workspaceUserDirectory.value.find((user) => user.id === linkedUserId)
+  if (!linkedUser) return
+
+  employeeDraft.value = {
+    ...employeeDraft.value,
+    linkedUserId,
+    fullName: linkedUser.name,
+    workEmail: linkedUser.gmail,
+  }
+}
+const resolveEmployeeStatusClass = (status) => {
+  if (status === 'Active') return 'is-active'
+  if (status === 'Pending Invite') return 'is-pending'
+  if (status === 'On Leave') return 'is-leave'
+  if (status === 'Disabled') return 'is-disabled'
+  return ''
+}
+const isValidWorkspaceEmail = (value) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/i.test(String(value || '').trim())
+const saveWorkspaceUserAccount = async () => {
+  if (!canEditBusinessModule('create-user')) {
+    showPaymentToast('Your role has view-only access for Create User.', 'warning')
+    return
+  }
+
+  if (isCreatingWorkspaceUser.value) return
+
+  const requiredFields = [
+    ['full name', userAccountDraft.value.fullName],
+    ['email address', userAccountDraft.value.gmail],
+    ['temporary password', userAccountDraft.value.temporaryPassword],
+    ['role', userAccountDraft.value.roleId],
+  ]
+
+  const missingFields = requiredFields
+    .filter(([, value]) => String(value || '').trim() === '')
+    .map(([label]) => label)
+
+  if (missingFields.length) {
+    showPaymentToast(`Please complete your ${missingFields.join(', ')}.`, 'warning')
+    return
+  }
+
+  if (!isValidWorkspaceEmail(userAccountDraft.value.gmail)) {
+    showPaymentToast('Use a valid email address for the workspace user.', 'warning')
+    return
+  }
+
+  if (String(userAccountDraft.value.temporaryPassword || '').trim().length < 8) {
+    showPaymentToast('Temporary password must be at least 8 characters long.', 'warning')
+    return
+  }
+
+  const normalizedGmail = String(userAccountDraft.value.gmail || '').trim().toLowerCase()
+  if (workspaceUserDirectory.value.some((user) => user.gmail === normalizedGmail)) {
+    showPaymentToast('That email address is already assigned to an existing user.', 'warning')
+    return
+  }
+
+  const selectedRole = getPermissionRoleById(userAccountDraft.value.roleId)
+  if (!selectedRole) {
+    showPaymentToast('Choose an existing role before creating this user.', 'warning')
+    return
+  }
+
+  const trimmedPassword = String(userAccountDraft.value.temporaryPassword || '').trim()
+  const workspaceOwnerId = String(
+    authUser.value?.workspace_owner_id
+    || authUser.value?.workspaceOwnerId
+    || authUser.value?.id
+    || '',
+  ).trim()
+  const workspaceOwnerEmail = String(
+    authUser.value?.workspace_owner_email
+    || authUser.value?.workspaceOwnerEmail
+    || authUser.value?.business_contact_email
+    || authUser.value?.email
+    || '',
+  ).trim().toLowerCase()
+  const workspaceOwnerRole = String(
+    authUser.value?.workspace_owner_role
+    || authUser.value?.workspaceOwnerRole
+    || authUser.value?.role
+    || 'employer',
+  ).trim()
+  const workspaceOwnerName = String(
+    authUser.value?.workspace_owner_name
+    || authUser.value?.workspaceOwnerName
+    || authUser.value?.company_name
+    || authUser.value?.name
+    || '',
+  ).trim()
+
+  isCreatingWorkspaceUser.value = true
+
+  try {
+    const { user } = await createBusinessWorkspaceUserAccount({
+      fullName: userAccountDraft.value.fullName.trim(),
+      email: normalizedGmail,
+      password: trimmedPassword,
+      roleId: selectedRole.id,
+      permissionRoleId: selectedRole.id,
+      permissionRoleName: selectedRole.name,
+      permissionRoleSnapshot: selectedRole,
+      companyName: authUser.value?.company_name || authUser.value?.name || 'Business Workspace',
+      companyCategory: authUser.value?.company_category || '',
+      companyLocation: authUser.value?.company_location || '',
+      companyContactNumber: authUser.value?.company_contact_number || '',
+      companyOrganizationType:
+        authUser.value?.company_organization_type
+        || authUser.value?.companyOrganizationType
+        || 'business',
+      workspaceOwnerId,
+      workspaceOwnerEmail,
+      workspaceOwnerRole,
+      workspaceOwnerName,
+    })
+    userAccountDraft.value = createDefaultUserAccountDraft()
+    showPaymentToast(
+      `User account created for ${user?.email || normalizedGmail}. The workspace directory will update from Firebase automatically.`,
+      'success',
+    )
+  } catch (error) {
+    showPaymentToast(error instanceof Error ? error.message : 'Unable to create the user account right now.', 'error')
+  } finally {
+    isCreatingWorkspaceUser.value = false
+  }
+}
+const saveStaticEmployee = () => {
+  if (!canEditBusinessModule('add-employee')) {
+    showPaymentToast('Your role has view-only access for Add Employee.', 'warning')
+    return
+  }
+
+  const linkedUser = workspaceUserDirectory.value.find((user) => user.id === employeeDraft.value.linkedUserId)
+  if (!linkedUser) {
+    showPaymentToast('Select an existing user account before adding an employee profile.', 'warning')
+    return
+  }
+
+  const requiredFields = [
+    ['linked user account', employeeDraft.value.linkedUserId],
+    ['employment type', employeeDraft.value.employmentType],
+    ['start date', employeeDraft.value.startDate],
+  ]
+
+  const missingFields = requiredFields
+    .filter(([, value]) => String(value || '').trim() === '')
+    .map(([label]) => label)
+
+  if (missingFields.length) {
+    showPaymentToast(`Please complete your ${missingFields.join(', ')}.`, 'warning')
+    return
+  }
+
+  if (employeeDirectory.value.some((employee) => employee.linkedUserId === linkedUser.id)) {
+    showPaymentToast('That user already has an employee profile in the directory.', 'warning')
+    return
+  }
+
+  const nextEmployeeNumber = 1000 + employeeDirectory.value.length + 1
+  employeeDirectory.value.unshift(createEmployeeRecord({
+    id: `EMP-${nextEmployeeNumber}`,
+    linkedUserId: linkedUser.id,
+    name: linkedUser.name,
+    workEmail: linkedUser.gmail,
+    employmentType: employeeDraft.value.employmentType,
+    phoneNumber: employeeDraft.value.phoneNumber.trim(),
+    startDate: employeeDraft.value.startDate,
+    status: employeeDraft.value.status,
+    lastActive: employeeDraft.value.status === 'Pending Invite' ? 'Invite sent just now' : 'Just now',
+  }))
+  employeeDraft.value = createDefaultEmployeeDraft()
+  activeSection.value = 'add-employee'
+  activeSidebarGroup.value = 'employees'
+  showPaymentToast('Employee profile added to the user directory.', 'success')
+}
+const permissionRoleColorPalette = ['#5865f2', '#57f287', '#faa61a', '#eb459e', '#3ba55d', '#f04747', '#5d7cff']
+const permissionModuleSections = [
   {
-    title: 'Manage Active Posts',
-    copy: 'Keep live vacancies updated and make sure each post stays clear for applicants.',
+    id: 'recruitment',
+    label: 'Recruitment',
     icon: 'bi bi-briefcase-fill',
+    modules: [
+      { id: 'job-posting', label: 'Job Posting', description: 'Create and manage job opportunities.' },
+      { id: 'applicant-management', label: 'Applicant Management', description: 'Review applicants and move them through recruitment.' },
+    ],
   },
   {
-    title: 'Track Post Performance',
-    copy: 'Review which posts need attention, stronger copy, or faster follow-up from your team.',
-    icon: 'bi bi-graph-up-arrow',
+    id: 'assessment',
+    label: 'Assessment',
+    icon: 'bi bi-ui-checks-grid',
+    modules: [
+      { id: 'assessment-management', label: 'Assessment Management', description: 'Manage assessment sets and workflows.' },
+      { id: 'applicant-score', label: 'Applicant Score', description: 'Review scoring summaries and results.' },
+    ],
+  },
+  {
+    id: 'interview',
+    label: 'Interview',
+    icon: 'bi bi-calendar-event-fill',
+    modules: [
+      { id: 'interview-scheduling', label: 'Interview Scheduling', description: 'Schedule panels, slots, and follow-ups.' },
+    ],
+  },
+  {
+    id: 'training',
+    label: 'Training',
+    icon: 'bi bi-journal-richtext',
+    modules: [
+      { id: 'training-templates', label: 'Training Templates', description: 'Create and maintain training templates.' },
+      { id: 'assign-templates', label: 'Assign Templates', description: 'Assign learning flows to people and roles.' },
+    ],
+  },
+  {
+    id: 'employees',
+    label: 'User Management',
+    icon: 'bi bi-people-fill',
+    modules: [
+      { id: 'create-user', label: 'Create User', description: 'Create workspace users and assign saved roles.' },
+      { id: 'add-employee', label: 'Add Employee', description: 'Link created users to employee profiles.' },
+    ],
+  },
+  {
+    id: 'permissions',
+    label: 'Permissions',
+    icon: 'bi bi-shield-lock-fill',
+    modules: [
+      { id: 'permissions', label: 'Permissions', description: 'Manage roles, module visibility, and access rules.' },
+    ],
   },
 ]
+const permissionModuleCatalog = permissionModuleSections.flatMap((section) =>
+  section.modules.map((module) => ({
+    ...module,
+    sectionId: section.id,
+    sectionLabel: section.label,
+    sectionIcon: section.icon,
+  })),
+)
+const normalizePermissionModulePermissions = (permissions = {}, legacyEnabled = false) => {
+  const full = Boolean(
+    permissions?.full
+    || (permissions?.view && permissions?.edit && permissions?.disable),
+  )
+  const edit = Boolean(permissions?.edit || full)
+  const view = Boolean(permissions?.view || legacyEnabled || edit || full)
 
-const jobPostChecklist = [
-  'Use clear role titles so applicants immediately understand the opening.',
-  'Add qualification notes and shift details before publishing a new post.',
-  'Review active listings weekly to close filled roles and keep the page updated.',
+  return {
+    view,
+    edit,
+    full,
+  }
+}
+const createPermissionRoleColor = (index = 0) => permissionRoleColorPalette[index % permissionRoleColorPalette.length]
+const createPermissionModules = (storedModules = []) =>
+  permissionModuleCatalog.map((meta) => {
+    const legacyUserManagementModule = Array.isArray(storedModules)
+      ? storedModules.find((module) => module?.id === 'employees')
+      : null
+    const storedModule = Array.isArray(storedModules)
+      ? storedModules.find((module) => module?.id === meta.id)
+        || ((meta.id === 'create-user' || meta.id === 'add-employee') ? legacyUserManagementModule : null)
+      : null
+
+    return {
+      id: meta.id,
+      label: meta.label,
+      description: meta.description,
+      sectionId: meta.sectionId,
+      sectionLabel: meta.sectionLabel,
+      permissions: normalizePermissionModulePermissions(
+        storedModule?.permissions,
+        Boolean(storedModule?.enabled),
+      ),
+    }
+  })
+const createPermissionRoleRecord = (role = {}, index = 0) => ({
+  id: String(role?.id || `role-${Date.now()}-${index}`),
+  name: String(role?.name || `Role ${index + 1}`).trim() || `Role ${index + 1}`,
+  color: String(role?.color || createPermissionRoleColor(index)),
+  modules: createPermissionModules(role?.modules),
+})
+const createPermissionModulePreset = (enabledModuleIds = [], fullAccess = false) =>
+  permissionModuleCatalog.map((module) => ({
+    id: module.id,
+    permissions: enabledModuleIds.includes(module.id)
+      ? {
+          view: true,
+          edit: true,
+          full: Boolean(fullAccess),
+        }
+      : {
+          view: false,
+          edit: false,
+          full: false,
+        },
+  }))
+const createDefaultPermissionRoles = () => [
+  createPermissionRoleRecord({
+    id: 'role-administrator',
+    name: 'Administrator',
+    color: '#5865f2',
+    modules: createPermissionModulePreset(permissionModuleCatalog.map((module) => module.id), true),
+  }, 0),
+  createPermissionRoleRecord({
+    id: 'role-recruiter',
+    name: 'Recruiter',
+    color: '#57f287',
+    modules: createPermissionModulePreset([
+      'job-posting',
+      'applicant-management',
+      'assessment-management',
+      'applicant-score',
+      'interview-scheduling',
+      'create-user',
+      'add-employee',
+    ]),
+  }, 1),
+  createPermissionRoleRecord({
+    id: 'role-training-lead',
+    name: 'Training Lead',
+    color: '#faa61a',
+    modules: createPermissionModulePreset([
+      'training-templates',
+      'assign-templates',
+      'create-user',
+      'add-employee',
+    ]),
+  }, 2),
 ]
+const permissionRoleDraftName = ref('')
+const isPermissionRoleEditMode = ref(false)
+const permissionRoles = ref(createDefaultPermissionRoles())
+const selectedPermissionRoleId = ref(permissionRoles.value[0]?.id || '')
+const permissionRoleLookupValue = ref('')
+const permissionRolesSavedSnapshot = ref('')
+const isPermissionRolesHydrated = ref(false)
+const serializePermissionRolesState = () => JSON.stringify({
+  roles: permissionRoles.value,
+  selectedRoleId: selectedPermissionRoleId.value,
+})
+const markPermissionRolesStateAsSaved = () => {
+  permissionRolesSavedSnapshot.value = serializePermissionRolesState()
+}
+const selectedPermissionRole = computed(() =>
+  permissionRoles.value.find((role) => role.id === selectedPermissionRoleId.value) || permissionRoles.value[0] || null,
+)
+const getPermissionRoleById = (roleId) =>
+  permissionRoles.value.find((role) => role.id === String(roleId || '').trim()) || null
+const setPermissionRoleEditMode = (enabled) => {
+  isPermissionRoleEditMode.value = Boolean(enabled)
+  permissionRoleLookupValue.value = enabled
+    ? String(selectedPermissionRole.value?.name || '').trim()
+    : ''
+}
+const togglePermissionRoleEditMode = () => {
+  setPermissionRoleEditMode(!isPermissionRoleEditMode.value)
+}
+const selectPermissionRoleByName = (roleName, { notifyOnMissing = false } = {}) => {
+  const normalizedName = String(roleName || '').trim().toLowerCase()
+  if (!normalizedName) {
+    permissionRoleLookupValue.value = ''
+    return null
+  }
+
+  const matchedRole = permissionRoles.value.find((role) =>
+    String(role?.name || '').trim().toLowerCase() === normalizedName,
+  ) || null
+
+  if (matchedRole) {
+    selectedPermissionRoleId.value = matchedRole.id
+    permissionRoleLookupValue.value = matchedRole.name
+    return matchedRole
+  }
+
+  if (notifyOnMissing) {
+    showPaymentToast('Choose an existing role from the list before editing its permissions.', 'warning')
+  }
+
+  return null
+}
+const handlePermissionRoleLookupInput = (event) => {
+  const nextValue = String(event?.target?.value || '')
+  permissionRoleLookupValue.value = nextValue
+  selectPermissionRoleByName(nextValue)
+}
+const applyPermissionRoleLookupSelection = () => {
+  const matchedRole = selectPermissionRoleByName(permissionRoleLookupValue.value, { notifyOnMissing: true })
+  if (!matchedRole) {
+    permissionRoleLookupValue.value = String(selectedPermissionRole.value?.name || '').trim()
+  }
+}
+const permissionRoleOptionsForUsers = computed(() =>
+  permissionRoles.value.map((role) => ({
+    id: role.id,
+    name: role.name,
+  })),
+)
+const selectedUserAccountRole = computed(() => getPermissionRoleById(userAccountDraft.value.roleId))
+const selectedEmployeeLinkedUser = computed(() =>
+  workspaceUserDirectory.value.find((user) => user.id === employeeDraft.value.linkedUserId) || null,
+)
+const selectedEmployeeRole = computed(() => getPermissionRoleById(selectedEmployeeLinkedUser.value?.roleId))
+const buildPermissionRoleFromSnapshot = (snapshot, fallbackId = '', fallbackName = 'Assigned Role') => {
+  if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) return null
+
+  return createPermissionRoleRecord({
+    ...snapshot,
+    id: String(snapshot.id || fallbackId || '__role-snapshot__').trim(),
+    name: String(snapshot.name || fallbackName || 'Assigned Role').trim() || 'Assigned Role',
+  }, 0)
+}
+const availableEmployeeLinkOptions = computed(() => {
+  const linkedUserIds = new Set(
+    employeeDirectory.value
+      .map((employee) => String(employee?.linkedUserId || '').trim())
+      .filter(Boolean),
+  )
+
+  return workspaceUserDirectory.value.filter((user) =>
+    user.id === employeeDraft.value.linkedUserId || !linkedUserIds.has(user.id),
+  )
+})
+const currentWorkspacePermissionUser = computed(() => {
+  const normalizedEmail = String(authUser.value?.email || authUser.value?.business_contact_email || '')
+    .trim()
+    .toLowerCase()
+  if (!normalizedEmail) return null
+
+  return workspaceUserDirectory.value.find((user) =>
+    String(user.email || user.gmail || '').trim().toLowerCase() === normalizedEmail,
+  ) || null
+})
+const isCurrentWorkspaceMember = computed(() =>
+  authUser.value?.workspace_member === true
+  || Boolean(String(authUser.value?.workspace_owner_id || authUser.value?.workspaceOwnerId || '').trim()),
+)
+const currentWorkspacePermissionRoleId = computed(() => {
+  const explicitRoleId = String(authUser.value?.roleId || authUser.value?.permissionRoleId || '').trim()
+  if (explicitRoleId) return explicitRoleId
+
+  const snapshotRoleId = String(
+    authUser.value?.permissionRoleSnapshot?.id
+    || authUser.value?.workspace_permission_role?.id
+    || '',
+  ).trim()
+  if (snapshotRoleId) return snapshotRoleId
+
+  const matchedWorkspaceUser = currentWorkspacePermissionUser.value
+  if (!matchedWorkspaceUser) return ''
+  if (String(matchedWorkspaceUser.status || '').trim().toLowerCase() === 'disabled') return '__disabled__'
+
+  return String(matchedWorkspaceUser.roleId || '').trim()
+})
+const currentWorkspacePermissionRoleSnapshot = computed(() =>
+  buildPermissionRoleFromSnapshot(
+    authUser.value?.permissionRoleSnapshot
+      || authUser.value?.workspace_permission_role
+      || currentWorkspacePermissionUser.value?.roleSnapshot,
+    currentWorkspacePermissionRoleId.value,
+    authUser.value?.permissionRoleName
+      || currentWorkspacePermissionUser.value?.roleSnapshot?.name
+      || 'Assigned Role',
+  ),
+)
+const currentWorkspacePermissionRole = computed(() => {
+  if (currentWorkspacePermissionRoleId.value === '__disabled__') {
+    return {
+      id: '__disabled__',
+      name: 'Disabled',
+      modules: createPermissionModules(),
+    }
+  }
+
+  const snapshotRole = currentWorkspacePermissionRoleSnapshot.value
+  const persistedRolesAvailable = hasPersistedBusinessPermissionRoles()
+  if (snapshotRole && isCurrentWorkspaceMember.value) {
+    return snapshotRole
+  }
+
+  if (snapshotRole && (!persistedRolesAvailable || !isPermissionRolesHydrated.value)) {
+    return snapshotRole
+  }
+
+  const matchedRole = getPermissionRoleById(currentWorkspacePermissionRoleId.value)
+  if (matchedRole) return matchedRole
+
+  if (persistedRolesAvailable) {
+    return null
+  }
+
+  return snapshotRole
+})
+const hasOwnerWorkspaceAccess = computed(() => {
+  const normalizedRole = String(authUser.value?.role || '').trim().toLowerCase()
+  return normalizedRole === 'employer' && !isCurrentWorkspaceMember.value && !currentWorkspacePermissionRoleId.value
+})
+const isPermissionModuleFullAccess = (module) =>
+  Boolean(module?.permissions?.full)
+const isPermissionManagedSection = (sectionId) =>
+  permissionModuleCatalog.some((module) => module.id === String(sectionId || '').trim())
+const getBusinessModuleAccess = (moduleId, role = currentWorkspacePermissionRole.value) => {
+  const normalizedModuleId = String(moduleId || '').trim()
+  if (!normalizedModuleId || !isPermissionManagedSection(normalizedModuleId)) {
+    return { view: true, edit: true, full: true }
+  }
+
+  if (hasOwnerWorkspaceAccess.value) {
+    return { view: true, edit: true, full: true }
+  }
+
+  const roleModule = Array.isArray(role?.modules)
+    ? role.modules.find((module) => module.id === normalizedModuleId)
+    : null
+  const permissions = normalizePermissionModulePermissions(roleModule?.permissions)
+  const full = Boolean(permissions.full)
+  const edit = Boolean(permissions.edit || full)
+  const view = Boolean(permissions.view || edit || full)
+
+  return { view, edit, full }
+}
+const canViewBusinessModule = (moduleId) => getBusinessModuleAccess(moduleId).view
+const canEditBusinessModule = (moduleId) => getBusinessModuleAccess(moduleId).edit
+const canViewTrainingWorkspace = computed(() =>
+  canViewBusinessModule('training-templates') || canViewBusinessModule('assign-templates'),
+)
+const canViewTrainingTemplateBuilder = computed(() => canViewBusinessModule('training-templates'))
+const canViewTrainingAssignments = computed(() => canViewBusinessModule('assign-templates'))
+const canEditTrainingAssignments = computed(() => canEditBusinessModule('assign-templates'))
+const formatPermissionAccessLabel = (module) => {
+  if (!module?.permissions?.view) return 'Hidden from sidebar'
+  if (isPermissionModuleFullAccess(module)) return 'Full Access'
+  if (module?.permissions?.edit) return 'Edit Access'
+  return 'View Only'
+}
+const countPermissionRoleEnabledModules = (role) =>
+  Array.isArray(role?.modules) ? role.modules.filter((module) => module?.permissions?.view).length : 0
+const countPermissionRoleFullAccessModules = (role) =>
+  Array.isArray(role?.modules) ? role.modules.filter((module) => module?.permissions?.view && isPermissionModuleFullAccess(module)).length : 0
+const getPermissionRoleModuleNames = (roleId) => {
+  const role = typeof roleId === 'object' ? roleId : getPermissionRoleById(roleId)
+  if (!role || !Array.isArray(role.modules)) return []
+
+  return role.modules
+    .filter((module) => module?.permissions?.view)
+    .map((module) => module.label)
+}
+const formatPermissionRoleAccessSummary = (roleId) => {
+  const role = typeof roleId === 'object' ? roleId : getPermissionRoleById(roleId)
+  if (!role) return 'Role no longer exists in Permissions'
+
+  const enabledCount = countPermissionRoleEnabledModules(role)
+  const fullAccessCount = countPermissionRoleFullAccessModules(role)
+
+  if (!enabledCount) return 'No modules visible'
+  if (fullAccessCount) return `${enabledCount} visible modules, ${fullAccessCount} full access`
+  return `${enabledCount} visible modules`
+}
+const formatPermissionRoleSidebarSummary = (roleId) => {
+  const role = typeof roleId === 'object' ? roleId : getPermissionRoleById(roleId)
+  if (!role) return 'Role no longer exists in Permissions'
+
+  const moduleNames = getPermissionRoleModuleNames(role)
+  if (!moduleNames.length) return 'No visible modules'
+  if (moduleNames.length <= 3) return moduleNames.join(', ')
+
+  return `${moduleNames.slice(0, 3).join(', ')} +${moduleNames.length - 3} more`
+}
+const getWorkspaceUserRoleName = (user) => getPermissionRoleById(user?.roleId)?.name || 'Deleted role'
+const getWorkspaceUserAccessSummary = (user) => formatPermissionRoleAccessSummary(user?.roleId)
+const getLinkedWorkspaceUser = (employee) =>
+  workspaceUserDirectory.value.find((user) => user.id === String(employee?.linkedUserId || '').trim()) || null
+const getEmployeeRoleName = (employee) => getWorkspaceUserRoleName(getLinkedWorkspaceUser(employee))
+const getEmployeeRoleAccessSummary = (employee) => {
+  const linkedUser = getLinkedWorkspaceUser(employee)
+  return formatPermissionRoleAccessSummary(linkedUser?.roleId)
+}
+const countUsersAssignedToRole = (roleId) =>
+  workspaceUserDirectory.value.filter((user) => user.roleId === String(roleId || '').trim()).length
+const selectedPermissionEnabledModuleCount = computed(() => countPermissionRoleEnabledModules(selectedPermissionRole.value))
+const selectedPermissionFullAccessCount = computed(() => countPermissionRoleFullAccessModules(selectedPermissionRole.value))
+const selectedPermissionAssignedUsersCount = computed(() => countUsersAssignedToRole(selectedPermissionRole.value?.id))
+const permissionRolesHasUnsavedChanges = computed(() => {
+  if (!authUser.value) return false
+  return serializePermissionRolesState() !== permissionRolesSavedSnapshot.value
+})
+const selectedUserAccountRoleSummary = computed(() => formatPermissionRoleAccessSummary(userAccountDraft.value.roleId))
+const selectedUserAccountRoleModules = computed(() => formatPermissionRoleSidebarSummary(userAccountDraft.value.roleId))
+const selectedEmployeeRoleSummary = computed(() => formatPermissionRoleAccessSummary(selectedEmployeeLinkedUser.value?.roleId))
+const selectedEmployeeRoleModules = computed(() => formatPermissionRoleSidebarSummary(selectedEmployeeLinkedUser.value?.roleId))
+const resetPermissionRolesToDefault = () => {
+  const defaults = createDefaultPermissionRoles()
+  permissionRoles.value = defaults
+  selectedPermissionRoleId.value = defaults[0]?.id || ''
+}
+const clonePermissionRoles = (roles = []) => JSON.parse(JSON.stringify(roles))
+const parsePersistedPermissionRolesState = (rawState) => {
+  if (!rawState) return null
+
+  try {
+    const parsedState = JSON.parse(rawState)
+    if (!Array.isArray(parsedState?.roles) || !parsedState.roles.length) {
+      return null
+    }
+
+    return parsedState
+  } catch {
+    return null
+  }
+}
+const readPersistedBusinessPermissionRolesState = () => {
+  if (typeof window === 'undefined' || !authUser.value) return null
+
+  const scopedKey = getBusinessScopedStorageKey(BUSINESS_ROLE_PERMISSION_STATE_STORAGE_KEY)
+  const firestoreRoles = Array.isArray(
+    authUser.value?.workspace_permission_roles || authUser.value?.workspacePermissionRoles,
+  )
+    ? authUser.value.workspace_permission_roles || authUser.value.workspacePermissionRoles
+    : []
+
+  if (firestoreRoles.length) {
+    return {
+      storageKey: scopedKey,
+      source: 'firestore',
+      state: {
+        roles: firestoreRoles,
+        selectedRoleId:
+          selectedPermissionRoleId.value
+          || currentWorkspacePermissionRoleId.value
+          || firestoreRoles[0]?.id
+          || '',
+      },
+    }
+  }
+
+  const scopedState = parsePersistedPermissionRolesState(localStorage.getItem(scopedKey))
+  if (scopedState) {
+    return {
+      storageKey: scopedKey,
+      source: 'local',
+      state: scopedState,
+    }
+  }
+
+  const legacyKey = findLegacyBusinessStorageKey(BUSINESS_ROLE_PERMISSION_STATE_STORAGE_KEY)
+  if (!legacyKey) return null
+
+  const legacyState = parsePersistedPermissionRolesState(localStorage.getItem(legacyKey))
+  if (!legacyState) return null
+
+  return {
+    storageKey: legacyKey,
+    source: 'local',
+    state: legacyState,
+  }
+}
+const syncPermissionRolesStateToStorage = () => {
+  if (!authUser.value) return
+
+  localStorage.setItem(getBusinessScopedStorageKey(BUSINESS_ROLE_PERMISSION_STATE_STORAGE_KEY), JSON.stringify({
+    roles: permissionRoles.value,
+    selectedRoleId: selectedPermissionRoleId.value,
+  }))
+  markPermissionRolesStateAsSaved()
+}
+const restorePermissionRolesState = () => {
+  if (!authUser.value) return
+
+  isPermissionRolesHydrated.value = false
+
+  try {
+    const scopedKey = getBusinessScopedStorageKey(BUSINESS_ROLE_PERMISSION_STATE_STORAGE_KEY)
+    const persistedState = readPersistedBusinessPermissionRolesState()
+    if (!persistedState) {
+      resetPermissionRolesToDefault()
+      markPermissionRolesStateAsSaved()
+      isPermissionRolesHydrated.value = true
+      return
+    }
+
+    const nextRoles = persistedState.state.roles.map((role, index) => createPermissionRoleRecord(role, index))
+
+    permissionRoles.value = nextRoles
+    selectedPermissionRoleId.value = nextRoles.some((role) => role.id === persistedState.state?.selectedRoleId)
+      ? persistedState.state.selectedRoleId
+      : nextRoles[0]?.id || ''
+    if (persistedState.storageKey !== scopedKey || persistedState.source === 'firestore') {
+      syncPermissionRolesStateToStorage()
+    }
+    markPermissionRolesStateAsSaved()
+    isPermissionRolesHydrated.value = true
+  } catch {
+    resetPermissionRolesToDefault()
+    markPermissionRolesStateAsSaved()
+    isPermissionRolesHydrated.value = true
+  }
+}
+const savePermissionRoles = async () => {
+  if (!authUser.value) return
+  if (!canEditBusinessModule('permissions')) {
+    showPaymentToast('Your role has view-only access for Permissions.', 'warning')
+    return
+  }
+
+  if (isSavingPermissionRoles.value) return
+
+  isSavingPermissionRoles.value = true
+
+  try {
+    const result = await saveBusinessWorkspacePermissions({
+      roles: permissionRoles.value,
+      selectedRoleId: selectedPermissionRoleId.value,
+    })
+    const nextRoles = Array.isArray(result?.roles) && result.roles.length
+      ? result.roles.map((role, index) => createPermissionRoleRecord(role, index))
+      : permissionRoles.value.map((role, index) => createPermissionRoleRecord(role, index))
+    const nextSelectedRoleId = nextRoles.some((role) => role.id === result?.selectedRoleId)
+      ? result.selectedRoleId
+      : nextRoles[0]?.id || ''
+
+    permissionRoles.value = nextRoles
+    selectedPermissionRoleId.value = nextSelectedRoleId
+    syncPermissionRolesStateToStorage()
+
+    const currentRoleId = String(authUser.value?.roleId || authUser.value?.permissionRoleId || '').trim()
+    const matchedCurrentRole = nextRoles.find((role) => role.id === currentRoleId) || null
+    const nextAuthUser = {
+      ...authUser.value,
+      workspace_permission_roles: clonePermissionRoles(nextRoles),
+      workspacePermissionRoles: clonePermissionRoles(nextRoles),
+    }
+    const isWorkspaceMember =
+      authUser.value?.workspace_member === true
+      || Boolean(String(authUser.value?.workspace_owner_id || authUser.value?.workspaceOwnerId || '').trim())
+
+    if (isWorkspaceMember && currentRoleId) {
+      if (matchedCurrentRole) {
+        nextAuthUser.permissionRoleName = matchedCurrentRole.name
+        nextAuthUser.permissionRoleSnapshot = clonePermissionRoles([matchedCurrentRole])[0]
+        nextAuthUser.workspace_permission_role = clonePermissionRoles([matchedCurrentRole])[0]
+      } else {
+        delete nextAuthUser.permissionRoleName
+        delete nextAuthUser.permissionRoleSnapshot
+        delete nextAuthUser.workspace_permission_role
+      }
+    }
+
+    authUser.value = nextAuthUser
+    localStorage.setItem('authUser', JSON.stringify(nextAuthUser))
+    markPermissionRolesStateAsSaved()
+
+    const updatedUsersLabel = Number.isFinite(Number(result?.updatedWorkspaceUserCount))
+      ? `${Number(result.updatedWorkspaceUserCount)} workspace user${Number(result.updatedWorkspaceUserCount) === 1 ? '' : 's'}`
+      : 'workspace users'
+    showPaymentToast(`Permissions saved to Firebase. Updated ${updatedUsersLabel}.`, 'success')
+  } catch (error) {
+    showPaymentToast(error instanceof Error ? error.message : 'Unable to save workspace permissions right now.', 'error')
+  } finally {
+    isSavingPermissionRoles.value = false
+  }
+}
+const getPermissionModulesForSection = (sectionId) => {
+  const role = selectedPermissionRole.value
+  if (!role) return []
+
+  const section = permissionModuleSections.find((item) => item.id === sectionId)
+  if (!section) return []
+
+  return section.modules.map((moduleMeta) => {
+    const roleModule = role.modules.find((module) => module.id === moduleMeta.id)
+
+    return {
+      ...moduleMeta,
+      permissions: normalizePermissionModulePermissions(roleModule?.permissions),
+    }
+  })
+}
+const updatePermissionModuleAction = (moduleId, actionKey, enabled) => {
+  if (!canEditBusinessModule('permissions')) return
+
+  const role = selectedPermissionRole.value
+  if (!role) return
+
+  const module = role.modules.find((item) => item.id === moduleId)
+  if (!module) return
+
+  if (actionKey === 'view') {
+    module.permissions.view = Boolean(enabled)
+    if (!enabled) {
+      module.permissions.edit = false
+      module.permissions.full = false
+    }
+    return
+  }
+
+  if (actionKey === 'edit') {
+    module.permissions.edit = Boolean(enabled)
+    if (enabled) {
+      module.permissions.view = true
+    } else {
+      module.permissions.full = false
+    }
+  }
+}
+const updatePermissionModuleFullAccess = (moduleId, enabled) => {
+  if (!canEditBusinessModule('permissions')) return
+
+  const role = selectedPermissionRole.value
+  if (!role) return
+
+  const module = role.modules.find((item) => item.id === moduleId)
+  if (!module) return
+
+  module.permissions.full = Boolean(enabled)
+  if (enabled) {
+    module.permissions.view = true
+    module.permissions.edit = true
+  }
+}
+const createPermissionRole = () => {
+  if (!canEditBusinessModule('permissions')) {
+    showPaymentToast('Your role has view-only access for Permissions.', 'warning')
+    return
+  }
+
+  const normalizedName = String(permissionRoleDraftName.value || '').trim()
+  if (!normalizedName) {
+    showPaymentToast('Enter a role name before creating a new role.', 'warning')
+    return
+  }
+
+  if (permissionRoles.value.some((role) => role.name.trim().toLowerCase() === normalizedName.toLowerCase())) {
+    showPaymentToast('That role already exists. Use a different role name.', 'warning')
+    return
+  }
+
+  const nextRole = createPermissionRoleRecord({
+    id: `role-${Date.now()}`,
+    name: normalizedName,
+    color: createPermissionRoleColor(permissionRoles.value.length),
+    modules: createPermissionModules(),
+  }, permissionRoles.value.length)
+
+  permissionRoles.value = [...permissionRoles.value, nextRole]
+  selectedPermissionRoleId.value = nextRole.id
+  permissionRoleDraftName.value = ''
+  setPermissionRoleEditMode(false)
+  showPaymentToast('Role created. Configure its module access, then save permissions to keep it.', 'success')
+}
+const executePermissionRoleRemoval = (roleId) => {
+  if (!canEditBusinessModule('permissions')) {
+    showPaymentToast('Your role has view-only access for Permissions.', 'warning')
+    return
+  }
+
+  const role = getPermissionRoleById(roleId)
+  if (!role) return
+
+  if (permissionRoles.value.length <= 1) {
+    showPaymentToast('Keep at least one role in the permissions workspace.', 'warning')
+    return
+  }
+
+  permissionRoles.value = permissionRoles.value.filter((item) => item.id !== role.id)
+  selectedPermissionRoleId.value = permissionRoles.value[0]?.id || ''
+  showPaymentToast('Role removed from the permissions list. Save permissions to keep this change.', 'success')
+}
+const removeSelectedPermissionRole = () => {
+  if (!canEditBusinessModule('permissions')) {
+    showPaymentToast('Your role has view-only access for Permissions.', 'warning')
+    return
+  }
+
+  const role = selectedPermissionRole.value
+  if (!role) return
+
+  if (permissionRoles.value.length <= 1) {
+    showPaymentToast('Keep at least one role in the permissions workspace.', 'warning')
+    return
+  }
+
+  const assignedUsersCount = countUsersAssignedToRole(role.id)
+  const assignedUsersMessage = assignedUsersCount > 0
+    ? ` ${assignedUsersCount} assigned user account${assignedUsersCount === 1 ? '' : 's'} will stay active and show as Deleted role until you update them.`
+    : ''
+
+  showPaymentToast(
+    `Delete ${role.name} from the permissions list?${assignedUsersMessage}`,
+    'warning',
+    {
+      title: 'Confirm deletion',
+      duration: 0,
+      actions: [
+        {
+          label: 'Cancel',
+          variant: 'secondary',
+          onClick: closePaymentToast,
+        },
+        {
+          label: 'Delete role',
+          variant: 'danger',
+          onClick: () => executePermissionRoleRemoval(role.id),
+        },
+      ],
+    },
+  )
+}
+const resetUserManagementState = () => {
+  employeeDirectory.value = createDefaultEmployeeDirectory()
+  userAccountDraft.value = createDefaultUserAccountDraft()
+  employeeDraft.value = createDefaultEmployeeDraft()
+}
+const resetWorkspaceUserDirectoryState = () => {
+  workspaceUserDirectory.value = createDefaultWorkspaceUsers()
+  isWorkspaceUserDirectoryLoading.value = false
+  workspaceUserDirectorySyncMessage.value = ''
+}
+const resolveBusinessStartupSyncMessage = (error, fallbackMessage) => {
+  const normalizedCode = String(error?.code || '').trim().toLowerCase()
+  const rawMessage = String(error?.message || '').trim()
+  const normalizedMessage = rawMessage.toLowerCase()
+
+  if (
+    normalizedCode.includes('permission-denied')
+    || normalizedCode.includes('unauthenticated')
+    || normalizedMessage.includes('insufficient permissions')
+    || normalizedMessage.includes('missing or insufficient permissions')
+  ) {
+    return fallbackMessage
+  }
+
+  return rawMessage || fallbackMessage
+}
+const logBusinessStartupSyncIssue = (scope, error, fallbackMessage) => {
+  const resolvedMessage = resolveBusinessStartupSyncMessage(error, fallbackMessage)
+  console.warn(`[business-workspace] ${scope}`, error)
+  return resolvedMessage
+}
+const persistEmployeeDirectoryState = () => {
+  if (!authUser.value) return
+
+  localStorage.setItem(getBusinessScopedStorageKey(BUSINESS_USER_MANAGEMENT_STATE_STORAGE_KEY), JSON.stringify({
+    employees: employeeDirectory.value,
+  }))
+}
+const restoreEmployeeDirectoryState = () => {
+  if (!authUser.value) return
+
+  try {
+    const rawState = localStorage.getItem(getBusinessScopedStorageKey(BUSINESS_USER_MANAGEMENT_STATE_STORAGE_KEY))
+    if (!rawState) {
+      employeeDirectory.value = createDefaultEmployeeDirectory()
+      userAccountDraft.value = createDefaultUserAccountDraft()
+      employeeDraft.value = createDefaultEmployeeDraft()
+      return
+    }
+
+    const parsedState = JSON.parse(rawState)
+    const nextEmployees = Array.isArray(parsedState?.employees)
+      ? parsedState.employees.map((employee, index) => createEmployeeRecord(employee, index))
+      : createDefaultEmployeeDirectory()
+
+    employeeDirectory.value = nextEmployees
+    userAccountDraft.value = createDefaultUserAccountDraft()
+    employeeDraft.value = createDefaultEmployeeDraft()
+  } catch {
+    employeeDirectory.value = createDefaultEmployeeDirectory()
+    userAccountDraft.value = createDefaultUserAccountDraft()
+    employeeDraft.value = createDefaultEmployeeDraft()
+  }
+}
+const getWorkspaceOwnerDirectoryId = (user = authUser.value) =>
+  String(user?.workspace_owner_id || user?.workspaceOwnerId || user?.id || '').trim()
+const startWorkspaceUserDirectorySync = () => {
+  stopWorkspaceUserDirectorySync()
+
+  const workspaceOwnerId = getWorkspaceOwnerDirectoryId()
+  if (!workspaceOwnerId) {
+    resetWorkspaceUserDirectoryState()
+    return
+  }
+
+  isWorkspaceUserDirectoryLoading.value = true
+  workspaceUserDirectorySyncMessage.value = ''
+  void syncBusinessWorkspaceUserDirectory(workspaceOwnerId).catch((error) => {
+    logBusinessStartupSyncIssue(
+      'Workspace user directory sync skipped during startup.',
+      error,
+      'The workspace user directory could not be synchronized right now.',
+    )
+  })
+  stopWorkspaceUserDirectorySync = subscribeToBusinessWorkspaceUsers(
+    workspaceOwnerId,
+    (workspaceUsers) => {
+      workspaceUserDirectory.value = Array.isArray(workspaceUsers)
+        ? workspaceUsers.map((user, index) => createWorkspaceUserRecord(user, index))
+        : createDefaultWorkspaceUsers()
+      isWorkspaceUserDirectoryLoading.value = false
+      workspaceUserDirectorySyncMessage.value = ''
+    },
+    (error) => {
+      workspaceUserDirectory.value = createDefaultWorkspaceUsers()
+      isWorkspaceUserDirectoryLoading.value = false
+      workspaceUserDirectorySyncMessage.value = logBusinessStartupSyncIssue(
+        'Workspace user directory subscription failed during startup.',
+        error,
+        'The workspace user directory is unavailable for this account right now.',
+      )
+    },
+  )
+}
+const startWorkspaceJobPostsSync = () => {
+  stopWorkspaceJobsSync()
+
+  const workspaceOwnerId = getWorkspaceOwnerDirectoryId()
+  if (!workspaceOwnerId) {
+    postedJobs.value = []
+    isPostedJobsLoading.value = false
+    postedJobsSyncMessage.value = ''
+    return
+  }
+
+  isPostedJobsLoading.value = true
+  postedJobsSyncMessage.value = ''
+  stopWorkspaceJobsSync = subscribeToWorkspaceJobs(
+    workspaceOwnerId,
+    (jobs) => {
+      postedJobs.value = Array.isArray(jobs)
+        ? jobs.map((job) => createPostedJobRecord(job))
+        : []
+      isPostedJobsLoading.value = false
+      postedJobsSyncMessage.value = ''
+    },
+    (error) => {
+      postedJobs.value = []
+      isPostedJobsLoading.value = false
+      postedJobsSyncMessage.value = logBusinessStartupSyncIssue(
+        'Posted jobs subscription failed during startup.',
+        error,
+        'The posted jobs list is unavailable right now.',
+      )
+    },
+  )
+}
+const handleJobPostingFieldChange = (key, value) => {
+  if (key === 'disabilityType') {
+    jobPostingDraft.value = {
+      ...jobPostingDraft.value,
+      disabilityType: value,
+      impairmentSpecification: JOB_POSTING_DISABILITY_TYPES_REQUIRING_SPECIFICATION.has(String(value || '').trim())
+        ? jobPostingDraft.value.impairmentSpecification
+        : '',
+    }
+    return
+  }
+
+  if (key === 'salaryRange') {
+    jobPostingDraft.value = {
+      ...jobPostingDraft.value,
+      salaryRange: formatJobPostingSalaryRangeInput(value),
+    }
+    return
+  }
+
+  jobPostingDraft.value = {
+    ...jobPostingDraft.value,
+    [key]: value,
+  }
+}
+const saveJobPost = async () => {
+  if (!canEditBusinessModule('job-posting')) {
+    showPaymentToast('Your role has view-only access for Job Posting.', 'warning')
+    return
+  }
+
+  if (isSavingJobPost.value) return
+
+  const requiredFields = [
+    ['job title', jobPostingDraft.value.title],
+    ['company name', jobPostingCompanyNameDisplay.value],
+    ['description', jobPostingDraft.value.description],
+    ['category', jobPostingDraft.value.category],
+    ['type', jobPostingDraft.value.type],
+    ['location', jobPostingDraft.value.location],
+    ['barangay', jobPostingDraft.value.barangay],
+    ['vacancies', jobPostingDraft.value.vacancies],
+    ['salary range', jobPostingDraft.value.salaryRange],
+    ['disability type', jobPostingDraft.value.disabilityType],
+    ['preferred age', jobPostingDraft.value.preferredAgeRange],
+    ['language', jobPostingDraft.value.language],
+    ['qualifications', jobPostingDraft.value.qualifications],
+    ['responsibilities', jobPostingDraft.value.responsibilities],
+  ].concat(
+    jobPostingDisabilityTypeNeedsSpecification.value
+      ? [['impairment specification', jobPostingDraft.value.impairmentSpecification]]
+      : [],
+  )
+
+  const missingFields = requiredFields
+    .filter(([, value]) => String(value ?? '').trim() === '')
+    .map(([label]) => label)
+
+  if (missingFields.length) {
+    showPaymentToast(`Please complete your ${missingFields.join(', ')}.`, 'warning')
+    return
+  }
+
+  const vacancyCount = Number(jobPostingDraft.value.vacancies)
+  if (!Number.isFinite(vacancyCount) || vacancyCount < 1 || vacancyCount > JOB_POSTING_MAX_VACANCIES) {
+    showPaymentToast(`Vacancies must be between 1 and ${JOB_POSTING_MAX_VACANCIES}.`, 'warning')
+    return
+  }
+
+  if (!parseJobPostingSalaryRange(jobPostingDraft.value.salaryRange).isValid) {
+    showPaymentToast('Enter the salary as minimum - maximum, for example PHP 15,000 - PHP 20,000.', 'warning')
+    return
+  }
+
+  const workspaceOwnerId = getWorkspaceOwnerDirectoryId()
+  const workspaceOwnerEmail = String(
+    authUser.value?.workspace_owner_email
+    || authUser.value?.workspaceOwnerEmail
+    || authUser.value?.business_contact_email
+    || authUser.value?.email
+    || '',
+  ).trim().toLowerCase()
+  const employerId = String(authUser.value?.id || '').trim()
+
+  if (!workspaceOwnerId || !employerId) {
+    showPaymentToast('Refresh the page and sign in again before saving this job post.', 'error')
+    return
+  }
+
+  try {
+    isSavingJobPost.value = true
+    const wasEditingJobPost = isEditingJobPost.value
+
+    const payload = {
+      title: jobPostingDraft.value.title,
+      companyName: jobPostingCompanyNameDisplay.value,
+      logoUrl: businessAvatar.value || profileForm.value.avatar || '',
+      description: jobPostingDraft.value.description,
+      category: jobPostingDraft.value.category,
+      type: jobPostingDraft.value.type,
+      setup: jobPostingDraft.value.type,
+      location: jobPostingDraft.value.location,
+      barangay: jobPostingDraft.value.barangay,
+      vacancies: vacancyCount,
+      salary: jobPostingSalaryPreview.value,
+      salaryRange: jobPostingDraft.value.salaryRange,
+      disabilityType: jobPostingDraft.value.disabilityType,
+      impairmentSpecification: jobPostingDraft.value.impairmentSpecification,
+      preferredAgeRange: jobPostingDraft.value.preferredAgeRange,
+      language: jobPostingDraft.value.language,
+      languages: jobPostingDraft.value.language,
+      qualifications: toJobPostingLineItems(jobPostingDraft.value.qualifications),
+      responsibilities: toJobPostingLineItems(jobPostingDraft.value.responsibilities),
+      status: String(jobPostingDraft.value.status || 'open').trim().toLowerCase() || 'open',
+      workspaceOwnerId,
+      workspaceOwnerEmail,
+      employerId,
+      createdBy: employerId,
+    }
+
+    if (wasEditingJobPost) {
+      await updateBusinessJobPost(editingJobPostId.value, payload)
+    } else {
+      await createBusinessJobPost(payload)
+    }
+
+    resetJobPostingDraft()
+    jobPostingTab.value = 'posted'
+    showPaymentToast(
+      wasEditingJobPost
+        ? 'Job post updated successfully.'
+        : 'Job post published. It now appears in Posted Jobs and the public landing page.',
+      'success',
+    )
+  } catch (error) {
+    showPaymentToast(
+      error instanceof Error
+        ? error.message
+        : isEditingJobPost.value
+          ? 'Unable to update the job post right now.'
+          : 'Unable to publish the job post right now.',
+      'error',
+    )
+  } finally {
+    isSavingJobPost.value = false
+  }
+}
+const toJobPostingLineItems = (value) =>
+  String(value || '')
+    .split('\n')
+    .map((item) => item.trim())
+    .filter(Boolean)
+
+const parseJobPostingCurrencyNumber = (value) => {
+  const digits = String(value || '').replace(/[^\d]/g, '')
+  return digits ? Number(digits) : 0
+}
+
+const parseJobPostingSalaryRange = (value) => {
+  const raw = String(value || '').trim()
+  if (!raw) {
+    return { min: 0, max: 0, label: '', isValid: false }
+  }
+
+  const parts = raw.split('-').map((part) => parseJobPostingCurrencyNumber(part))
+  if (parts.length < 2 || parts[0] <= 0 || parts[1] <= 0) {
+    return { min: 0, max: 0, label: '', isValid: false }
+  }
+
+  const min = Math.min(parts[0], parts[1])
+  const max = Math.max(parts[0], parts[1])
+
+  return {
+    min,
+    max,
+    label: `PHP ${min.toLocaleString('en-US')} - PHP ${max.toLocaleString('en-US')}`,
+    isValid: true,
+  }
+}
+
+const formatJobPostingSalarySide = (value) => {
+  const digits = String(value || '').replace(/[^\d]/g, '')
+  if (!digits) return ''
+  return `PHP ${Number(digits).toLocaleString('en-US')}`
+}
+
+const formatJobPostingSalaryRangeInput = (value) => {
+  const raw = String(value || '')
+  const hasDash = raw.includes('-')
+  const [leftRaw = '', rightRaw = ''] = raw.split('-', 2)
+  const left = formatJobPostingSalarySide(leftRaw)
+  const right = formatJobPostingSalarySide(rightRaw)
+
+  if (hasDash) {
+    if (left && right) return `${left} - ${right}`
+    if (left) return `${left} - `
+    if (right) return `- ${right}`
+    return '- '
+  }
+
+  return left
+}
+
+const buildJobPostingDisabilityFitLabel = (disabilityType, impairmentSpecification) => {
+  const category = String(disabilityType || '').trim()
+  const specification = String(impairmentSpecification || '').trim()
+  if (category && specification) return `${category} - ${specification}`
+  return category || specification
+}
+
+const getJobPostingImpairmentSpecificationPlaceholder = (disabilityType) => {
+  switch (String(disabilityType || '').trim()) {
+    case 'Physical Impairment':
+      return 'Example: Right leg, left arm, limited hand mobility'
+    case 'Visual Impairment':
+      return 'Example: Low vision, blind in right eye, legally blind'
+    case 'Hearing Impairment':
+      return 'Example: Left ear, right ear, bilateral hearing loss'
+    case 'Speech and Language Impairment':
+      return 'Example: Stuttering, articulation disorder, expressive language'
+    case 'Chronic Illness / Medical Condition':
+      return 'Example: Chronic kidney disease, heart condition'
+    case 'Multiple Disabilities':
+      return 'Example: Visual impairment and hearing impairment'
+    default:
+      return 'Enter impairment specification'
+  }
+}
 const businessApplicantHighlights = [
   { label: 'New Applicants', value: '0' },
   { label: 'Shortlisted', value: '0' },
   { label: 'Interview Ready', value: '0' },
 ]
+const buildTemplateQuestionOptions = (type) => {
+  const optionPresets = {
+    'multiple-choice': ['', '', ''],
+    checkboxes: ['', '', ''],
+    rating: ['1', '2', '3', '4', '5'],
+  }
+
+  return optionPresets[type] ? [...optionPresets[type]] : []
+}
 const trainingQuestionTypeOptions = [
   { value: 'short-text', label: 'Short answer', icon: 'bi bi-input-cursor-text' },
   { value: 'paragraph', label: 'Paragraph', icon: 'bi bi-text-paragraph' },
@@ -495,27 +2192,685 @@ const trainingQuestionTypeOptions = [
   { value: 'checkboxes', label: 'Checkboxes', icon: 'bi bi-ui-checks' },
   { value: 'rating', label: 'Rating scale', icon: 'bi bi-star-half' },
 ]
+const selectedAssessmentQuestionType = ref('multiple-choice')
+const assessmentTemplateLibrary = ref([])
+const editingAssessmentTemplateId = ref('')
+const assessmentManagementTab = ref('builder')
+const assessmentAssignmentTab = ref('approved-applicants')
+const interviewSchedulingTab = ref('schedule')
+const trainingTemplatesTab = ref('builder')
+const trainingAssignmentTab = ref('ready-members')
+const trainingTemplateLibrary = ref([])
+const editingTrainingTemplateId = ref('')
 const selectedTrainingQuestionType = ref('multiple-choice')
 let trainingTemplateQuestionId = 1
+let trainingTemplateId = 1
+let assessmentTemplateQuestionId = 1
+let assessmentTemplateId = 1
+const createTrainingQuestionId = () => `training-question-${Date.now()}-${trainingTemplateQuestionId++}`
+const createTrainingTemplateId = () => `training-template-${Date.now()}-${trainingTemplateId++}`
+const createAssessmentQuestionId = () => `assessment-question-${Date.now()}-${assessmentTemplateQuestionId++}`
+const createAssessmentTemplateId = () => `assessment-template-${Date.now()}-${assessmentTemplateId++}`
+const fallbackAssignableTrainingTemplates = [
+  { id: 'training-template-onboarding', title: 'New Hire Onboarding' },
+  { id: 'training-template-accessibility', title: 'Accessibility Support Basics' },
+  { id: 'training-template-operations', title: 'Operations Readiness Training' },
+]
+const fallbackAssignableAssessmentTemplates = [
+  { id: 'sample-frontend-screen', title: 'Frontend Technical Screen' },
+  { id: 'sample-customer-support', title: 'Customer Support Screening' },
+  { id: 'sample-operations-check', title: 'Operations Readiness Check' },
+]
+const trainingTemplateAssignments = ref([
+  {
+    id: 'training-assignee-001',
+    name: 'Camille Dela Cruz',
+    role: 'Operations Assistant',
+    email: 'camille.delacruz@example.com',
+    stage: 'New hire onboarding',
+    selectedTemplateId: 'training-template-onboarding',
+    assignmentStatus: 'Assigned',
+    assignedAt: 'Apr 02, 2026',
+    progressStatus: 'In Progress',
+  },
+  {
+    id: 'training-assignee-002',
+    name: 'Noah Mendoza',
+    role: 'Frontend Developer',
+    email: 'noah.mendoza@example.com',
+    stage: 'Role upskilling',
+    selectedTemplateId: '',
+    assignmentStatus: 'Pending',
+    assignedAt: '',
+    progressStatus: 'Not Started',
+  },
+  {
+    id: 'training-assignee-003',
+    name: 'Andrea Cruz',
+    role: 'Customer Support Associate',
+    email: 'andrea.cruz@example.com',
+    stage: 'Customer service refresher',
+    selectedTemplateId: '',
+    assignmentStatus: 'Pending',
+    assignedAt: '',
+    progressStatus: 'Not Started',
+  },
+])
+const approvedApplicantTemplateAssignments = ref([
+  {
+    id: 'approved-applicant-001',
+    name: 'Miguel Santos',
+    role: 'Frontend Developer',
+    email: 'miguel.santos@example.com',
+    approvalDate: 'Mar 28, 2026',
+    score: '91%',
+    selectedTemplateId: 'sample-frontend-screen',
+    assignmentStatus: 'Assigned',
+    assignedAt: 'Apr 02, 2026',
+  },
+  {
+    id: 'approved-applicant-002',
+    name: 'Andrea Cruz',
+    role: 'Customer Support Associate',
+    email: 'andrea.cruz@example.com',
+    approvalDate: 'Mar 30, 2026',
+    score: '88%',
+    selectedTemplateId: '',
+    assignmentStatus: 'Pending',
+    assignedAt: '',
+  },
+  {
+    id: 'approved-applicant-003',
+    name: 'Joshua Rivera',
+    role: 'Operations Assistant',
+    email: 'joshua.rivera@example.com',
+    approvalDate: 'Apr 01, 2026',
+    score: '86%',
+    selectedTemplateId: '',
+    assignmentStatus: 'Pending',
+    assignedAt: '',
+  },
+])
+const businessInterviewWeekdayLabels = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
+const createBusinessInterviewSchedulingForm = () => ({
+  selectedJobKey: '',
+  applicationId: '',
+  interviewType: 'initial',
+  scheduledAt: '',
+  mode: 'in-person',
+  locationOrLink: '',
+  interviewer: '',
+  notes: '',
+})
+let businessInterviewScheduleId = 1
+const createBusinessInterviewScheduleId = () => `business-interview-schedule-${Date.now()}-${businessInterviewScheduleId++}`
+const createBusinessInterviewScheduleIso = ({ days = 0, hours = 9, minutes = 0 } = {}) => {
+  const scheduleDate = new Date()
+  scheduleDate.setDate(scheduleDate.getDate() + days)
+  scheduleDate.setHours(hours, minutes, 0, 0)
+  return scheduleDate.toISOString()
+}
+const formatBusinessInterviewDateKey = (value) => {
+  if (!value) return ''
 
-const createTrainingTemplateQuestion = (type) => {
-  const optionPresets = {
-    'multiple-choice': ['', '', ''],
-    checkboxes: ['', '', ''],
-    rating: ['1', '2', '3', '4', '5'],
-  }
+  const parsedValue = value instanceof Date ? new Date(value) : new Date(String(value))
+  if (Number.isNaN(parsedValue.getTime())) return ''
+
+  const year = parsedValue.getFullYear()
+  const month = String(parsedValue.getMonth() + 1).padStart(2, '0')
+  const day = String(parsedValue.getDate()).padStart(2, '0')
+  return `${year}-${month}-${day}`
+}
+const normalizeBusinessInterviewScheduleStatus = (value) =>
+  String(value || 'scheduled').trim().toLowerCase()
+const formatBusinessInterviewTime = (value) => {
+  if (!value) return '-'
+
+  const parsedValue = new Date(String(value))
+  if (Number.isNaN(parsedValue.getTime())) return '-'
+
+  return parsedValue.toLocaleTimeString([], {
+    hour: 'numeric',
+    minute: '2-digit',
+  })
+}
+const formatBusinessInterviewDateTime = (value) => {
+  if (!value) return 'Not scheduled'
+
+  const parsedValue = new Date(String(value))
+  if (Number.isNaN(parsedValue.getTime())) return 'Not scheduled'
+
+  return new Intl.DateTimeFormat(undefined, {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit',
+  }).format(parsedValue)
+}
+const formatBusinessInterviewTypeLabel = (value) =>
+  String(value || 'initial').trim().toLowerCase() === 'final' ? 'Final Interview' : 'Initial Interview'
+const formatBusinessInterviewModeLabel = (value) =>
+  String(value || 'in-person').trim().toLowerCase() === 'online' ? 'Online interview' : 'In-person interview'
+const resolveBusinessInterviewTechnicalStageText = (state) => {
+  if (state === 'assigned') return 'Technical test assigned but not submitted yet.'
+  if (state === 'failed') return 'Technical test completed but did not meet the passing score.'
+  if (state === 'passed') return 'Technical test passed.'
+  return 'Technical test not assigned yet.'
+}
+const formatBusinessInterviewTechnicalStageLabel = (state) => {
+  if (state === 'assigned') return 'Technical Test Pending'
+  if (state === 'failed') return 'Technical Test Failed'
+  if (state === 'passed') return 'Ready for Interview'
+  return 'Technical Test Not Assigned'
+}
+const businessInterviewApplicants = ref([
+  {
+    id: 'business-interview-applicant-001',
+    jobId: 'business-job-frontend',
+    applicantName: 'Miguel Santos',
+    applicantEmail: 'miguel.santos@example.com',
+    applicantId: 'APP-001',
+    jobTitle: 'Frontend Developer',
+    status: 'accepted',
+    technicalStage: 'passed',
+  },
+  {
+    id: 'business-interview-applicant-002',
+    jobId: 'business-job-customer-support',
+    applicantName: 'Andrea Cruz',
+    applicantEmail: 'andrea.cruz@example.com',
+    applicantId: 'APP-002',
+    jobTitle: 'Customer Support Associate',
+    status: 'accepted',
+    technicalStage: 'assigned',
+  },
+  {
+    id: 'business-interview-applicant-003',
+    jobId: 'business-job-customer-support',
+    applicantName: 'Joshua Rivera',
+    applicantEmail: 'joshua.rivera@example.com',
+    applicantId: 'APP-003',
+    jobTitle: 'Customer Support Associate',
+    status: 'accepted',
+    technicalStage: 'failed',
+  },
+  {
+    id: 'business-interview-applicant-004',
+    jobId: 'business-job-operations',
+    applicantName: 'Camille Dela Cruz',
+    applicantEmail: 'camille.delacruz@example.com',
+    applicantId: 'APP-004',
+    jobTitle: 'Operations Assistant',
+    status: 'accepted',
+    technicalStage: 'passed',
+  },
+  {
+    id: 'business-interview-applicant-005',
+    jobId: 'business-job-frontend',
+    applicantName: 'Noah Mendoza',
+    applicantEmail: 'noah.mendoza@example.com',
+    applicantId: 'APP-005',
+    jobTitle: 'Frontend Developer',
+    status: 'interviewed',
+    technicalStage: 'passed',
+  },
+])
+const businessInterviewSchedules = ref([
+  {
+    id: 'business-interview-schedule-001',
+    applicationId: 'business-interview-applicant-001',
+    applicantName: 'Miguel Santos',
+    applicantEmail: 'miguel.santos@example.com',
+    applicantId: 'APP-001',
+    jobTitle: 'Frontend Developer',
+    interviewType: 'initial',
+    scheduledAt: createBusinessInterviewScheduleIso({ days: 2, hours: 10, minutes: 0 }),
+    mode: 'online',
+    locationOrLink: 'https://meet.google.com/frontend-screen',
+    interviewer: 'Angela Reyes',
+    notes: 'Portfolio walkthrough and accessibility review.',
+    scheduleStatus: 'scheduled',
+  },
+  {
+    id: 'business-interview-schedule-002',
+    applicationId: 'business-interview-applicant-004',
+    applicantName: 'Camille Dela Cruz',
+    applicantEmail: 'camille.delacruz@example.com',
+    applicantId: 'APP-004',
+    jobTitle: 'Operations Assistant',
+    interviewType: 'initial',
+    scheduledAt: createBusinessInterviewScheduleIso({ days: -1, hours: 14, minutes: 30 }),
+    mode: 'in-person',
+    locationOrLink: 'Operations Office - Room 204',
+    interviewer: 'Marco Villanueva',
+    notes: 'Completed panel interview and endorsed for final round.',
+    scheduleStatus: 'completed',
+  },
+  {
+    id: 'business-interview-schedule-003',
+    applicationId: 'business-interview-applicant-005',
+    applicantName: 'Noah Mendoza',
+    applicantEmail: 'noah.mendoza@example.com',
+    applicantId: 'APP-005',
+    jobTitle: 'Frontend Developer',
+    interviewType: 'initial',
+    scheduledAt: createBusinessInterviewScheduleIso({ days: 4, hours: 13, minutes: 30 }),
+    mode: 'online',
+    locationOrLink: 'https://meet.google.com/frontend-finalists',
+    interviewer: 'Liza Fernandez',
+    notes: 'Focus on frontend architecture and collaboration workflow.',
+    scheduleStatus: 'scheduled',
+  },
+])
+const businessInterviewSchedulingForm = ref(createBusinessInterviewSchedulingForm())
+const businessInterviewSchedulingFormError = ref('')
+const isBusinessInterviewRefreshing = ref(false)
+const businessInterviewCalendarBaseDate = ref(new Date())
+const businessInterviewSelectedCalendarDateKey = ref(formatBusinessInterviewDateKey(new Date()))
+const businessInterviewEligibleApplicants = computed(() =>
+  businessInterviewApplicants.value.filter((entry) =>
+    ['accepted', 'approved', 'hired', 'interviewed', 'interview'].includes(String(entry.status || '').trim().toLowerCase()),
+  ),
+)
+const businessInterviewAcceptedJobOptions = computed(() => {
+  const groupedJobs = new Map()
+
+  businessInterviewEligibleApplicants.value.forEach((entry) => {
+    const jobKey = String(entry.jobId || entry.jobTitle || '').trim()
+    if (!jobKey || groupedJobs.has(jobKey)) return
+
+    groupedJobs.set(jobKey, {
+      key: jobKey,
+      title: String(entry.jobTitle || 'Untitled job').trim(),
+    })
+  })
+
+  return Array.from(groupedJobs.values()).sort((left, right) => left.title.localeCompare(right.title))
+})
+const resolveBusinessInterviewTechnicalStage = (applicationId) => {
+  const matchedApplicant = businessInterviewApplicants.value.find((entry) => entry.id === applicationId)
+  const state = String(matchedApplicant?.technicalStage || 'unassigned').trim().toLowerCase()
 
   return {
-    id: `question-${trainingTemplateQuestionId++}`,
-    type,
-    label: '',
-    helpText: '',
-    required: false,
-    options: optionPresets[type] ? [...optionPresets[type]] : [],
+    state,
+    text: resolveBusinessInterviewTechnicalStageText(state),
+  }
+}
+const hasBusinessInterviewPassedTechnicalAssessment = (applicationId) =>
+  resolveBusinessInterviewTechnicalStage(applicationId).state === 'passed'
+const businessInterviewSelectedJobAcceptedApplicants = computed(() => {
+  const selectedJobKey = String(businessInterviewSchedulingForm.value.selectedJobKey || '').trim()
+  if (!selectedJobKey) return []
+
+  return businessInterviewEligibleApplicants.value.filter(
+    (entry) => String(entry.jobId || entry.jobTitle || '').trim() === selectedJobKey,
+  )
+})
+const businessInterviewFilteredApplicants = computed(() => {
+  const selectedJobKey = String(businessInterviewSchedulingForm.value.selectedJobKey || '').trim()
+  if (!selectedJobKey) return []
+
+  return businessInterviewEligibleApplicants.value
+    .filter((entry) => String(entry.jobId || entry.jobTitle || '').trim() === selectedJobKey)
+    .filter((entry) => hasBusinessInterviewPassedTechnicalAssessment(entry.id))
+    .sort((left, right) => left.applicantName.localeCompare(right.applicantName))
+})
+const businessInterviewTechnicalGateHint = computed(() => {
+  const rows = businessInterviewSelectedJobAcceptedApplicants.value
+  if (!rows.length) return ''
+  if (rows.some((entry) => hasBusinessInterviewPassedTechnicalAssessment(entry.id))) return ''
+
+  const stages = rows.map((entry) => resolveBusinessInterviewTechnicalStage(entry.id).state)
+  if (stages.every((state) => state === 'unassigned')) return 'No technical test is assigned yet for these applicants.'
+  if (stages.some((state) => state === 'assigned')) return 'Applicants must complete and pass the technical test before interview scheduling.'
+  if (stages.every((state) => state === 'failed')) return 'Applicants completed the technical test but did not reach the passing score.'
+  return 'Applicants must pass the technical test before interview scheduling.'
+})
+const businessInterviewSelectedApplicantSchedules = computed(() => {
+  const applicationId = String(businessInterviewSchedulingForm.value.applicationId || '').trim()
+  if (!applicationId) return []
+
+  return businessInterviewSchedules.value.filter((entry) => String(entry.applicationId || '').trim() === applicationId)
+})
+const businessInterviewHasCompletedInitialInterview = computed(() =>
+  businessInterviewSelectedApplicantSchedules.value.some(
+    (entry) => entry.interviewType === 'initial' && normalizeBusinessInterviewScheduleStatus(entry.scheduleStatus) === 'completed',
+  ),
+)
+const businessInterviewAvailableInterviewTypeOptions = computed(() => {
+  if (businessInterviewHasCompletedInitialInterview.value) {
+    return [{ value: 'final', label: 'Final Interview' }]
+  }
+
+  return [{ value: 'initial', label: 'Initial Interview' }]
+})
+const businessInterviewScheduledEntries = computed(() =>
+  businessInterviewSchedules.value.filter((entry) => normalizeBusinessInterviewScheduleStatus(entry.scheduleStatus) === 'scheduled'),
+)
+const businessInterviewScheduledDateCounts = computed(() =>
+  businessInterviewScheduledEntries.value.reduce((counts, entry) => {
+    const dateKey = formatBusinessInterviewDateKey(entry.scheduledAt)
+    if (!dateKey) return counts
+
+    counts[dateKey] = (counts[dateKey] || 0) + 1
+    return counts
+  }, {}),
+)
+const businessInterviewCalendarMonthLabel = computed(() =>
+  new Intl.DateTimeFormat(undefined, {
+    month: 'long',
+    year: 'numeric',
+  }).format(businessInterviewCalendarBaseDate.value),
+)
+const businessInterviewSelectedCalendarLabel = computed(() => {
+  if (!businessInterviewSelectedCalendarDateKey.value) return 'Select a date'
+
+  const parsedValue = new Date(`${businessInterviewSelectedCalendarDateKey.value}T00:00:00`)
+  if (Number.isNaN(parsedValue.getTime())) return businessInterviewSelectedCalendarDateKey.value
+
+  return new Intl.DateTimeFormat(undefined, {
+    weekday: 'long',
+    month: 'long',
+    day: 'numeric',
+    year: 'numeric',
+  }).format(parsedValue)
+})
+const businessInterviewSelectedDaySchedules = computed(() =>
+  businessInterviewScheduledEntries.value
+    .filter((entry) => formatBusinessInterviewDateKey(entry.scheduledAt) === businessInterviewSelectedCalendarDateKey.value)
+    .sort((left, right) => new Date(left.scheduledAt).getTime() - new Date(right.scheduledAt).getTime()),
+)
+const businessInterviewMinScheduleDateTime = computed(() => {
+  const now = new Date()
+  now.setSeconds(0, 0)
+
+  const year = now.getFullYear()
+  const month = String(now.getMonth() + 1).padStart(2, '0')
+  const day = String(now.getDate()).padStart(2, '0')
+  const hours = String(now.getHours()).padStart(2, '0')
+  const minutes = String(now.getMinutes()).padStart(2, '0')
+  return `${year}-${month}-${day}T${hours}:${minutes}`
+})
+const businessInterviewCalendarDays = computed(() => {
+  const baseDate = businessInterviewCalendarBaseDate.value
+  const year = baseDate.getFullYear()
+  const month = baseDate.getMonth()
+  const firstOfMonth = new Date(year, month, 1)
+  const startOffset = firstOfMonth.getDay()
+  const gridStart = new Date(year, month, 1 - startOffset)
+  const todayKey = formatBusinessInterviewDateKey(new Date())
+
+  return Array.from({ length: 42 }, (_, index) => {
+    const day = new Date(gridStart)
+    day.setDate(gridStart.getDate() + index)
+    const dateKey = formatBusinessInterviewDateKey(day)
+
+    return {
+      key: `${dateKey}-${index}`,
+      dateKey,
+      label: day.getDate(),
+      isCurrentMonth: day.getMonth() === month,
+      isToday: dateKey === todayKey,
+      isSelected: dateKey === businessInterviewSelectedCalendarDateKey.value,
+      isPastDate: dateKey < todayKey,
+      scheduleCount: businessInterviewScheduledDateCounts.value[dateKey] || 0,
+    }
+  })
+})
+const businessInterviewScheduleStats = computed(() => ({
+  total: businessInterviewSchedules.value.length,
+  scheduled: businessInterviewSchedules.value.filter(
+    (entry) => normalizeBusinessInterviewScheduleStatus(entry.scheduleStatus) === 'scheduled',
+  ).length,
+  completed: businessInterviewSchedules.value.filter(
+    (entry) => normalizeBusinessInterviewScheduleStatus(entry.scheduleStatus) === 'completed',
+  ).length,
+}))
+const getLatestBusinessInterviewSchedule = (applicationId) =>
+  businessInterviewSchedules.value
+    .filter((entry) => String(entry.applicationId || '').trim() === String(applicationId || '').trim())
+    .slice()
+    .sort((left, right) => new Date(right.scheduledAt).getTime() - new Date(left.scheduledAt).getTime())[0] || null
+const resolveBusinessInterviewStatusBadgeClass = (tone) => {
+  if (tone === 'scheduled') return 'is-scheduled'
+  if (tone === 'completed') return 'is-completed'
+  if (tone === 'ready') return 'is-ready'
+  if (tone === 'blocked') return 'is-blocked'
+  return 'is-pending'
+}
+const businessInterviewStatusRows = computed(() => {
+  const statusPriority = {
+    scheduled: 0,
+    ready: 1,
+    pending: 2,
+    completed: 3,
+    blocked: 4,
+  }
+
+  return businessInterviewApplicants.value
+    .map((applicant) => {
+      const technicalStage = resolveBusinessInterviewTechnicalStage(applicant.id).state
+      const latestSchedule = getLatestBusinessInterviewSchedule(applicant.id)
+
+      if (latestSchedule) {
+        const scheduleStatus = normalizeBusinessInterviewScheduleStatus(latestSchedule.scheduleStatus)
+        const statusTone = scheduleStatus === 'completed'
+          ? 'completed'
+          : scheduleStatus === 'scheduled'
+            ? 'scheduled'
+            : 'blocked'
+
+        return {
+          id: applicant.id,
+          applicantName: applicant.applicantName,
+          applicantEmail: applicant.applicantEmail,
+          applicantId: applicant.applicantId,
+          jobTitle: applicant.jobTitle,
+          currentStage: formatBusinessInterviewTypeLabel(latestSchedule.interviewType),
+          stageDetail: formatBusinessInterviewModeLabel(latestSchedule.mode),
+          scheduleLabel: formatBusinessInterviewDateTime(latestSchedule.scheduledAt),
+          interviewer: latestSchedule.interviewer || 'TBD',
+          statusLabel: scheduleStatus === 'completed'
+            ? 'Completed'
+            : scheduleStatus === 'scheduled'
+              ? 'Scheduled'
+              : 'On Hold',
+          statusTone,
+        }
+      }
+
+      if (technicalStage === 'passed') {
+        return {
+          id: applicant.id,
+          applicantName: applicant.applicantName,
+          applicantEmail: applicant.applicantEmail,
+          applicantId: applicant.applicantId,
+          jobTitle: applicant.jobTitle,
+          currentStage: 'Ready for Interview',
+          stageDetail: resolveBusinessInterviewTechnicalStageText(technicalStage),
+          scheduleLabel: 'Not scheduled',
+          interviewer: 'TBD',
+          statusLabel: 'Ready to Schedule',
+          statusTone: 'ready',
+        }
+      }
+
+      return {
+        id: applicant.id,
+        applicantName: applicant.applicantName,
+        applicantEmail: applicant.applicantEmail,
+        applicantId: applicant.applicantId,
+        jobTitle: applicant.jobTitle,
+        currentStage: formatBusinessInterviewTechnicalStageLabel(technicalStage),
+        stageDetail: resolveBusinessInterviewTechnicalStageText(technicalStage),
+        scheduleLabel: 'Not scheduled',
+        interviewer: 'TBD',
+        statusLabel: technicalStage === 'assigned' ? 'Awaiting Technical Test' : 'On Hold',
+        statusTone: technicalStage === 'assigned' ? 'pending' : 'blocked',
+      }
+    })
+    .sort((left, right) => {
+      const priorityDifference = (statusPriority[left.statusTone] ?? 99) - (statusPriority[right.statusTone] ?? 99)
+      if (priorityDifference) return priorityDifference
+
+      return left.applicantName.localeCompare(right.applicantName)
+    })
+})
+const businessInterviewStatusSummary = computed(() => ({
+  total: businessInterviewStatusRows.value.length,
+  ready: businessInterviewStatusRows.value.filter((entry) => entry.statusTone === 'ready').length,
+  scheduled: businessInterviewStatusRows.value.filter((entry) => entry.statusTone === 'scheduled').length,
+  completed: businessInterviewStatusRows.value.filter((entry) => entry.statusTone === 'completed').length,
+}))
+const syncBusinessInterviewCalendar = (rows = businessInterviewSchedules.value) => {
+  const scheduledRows = rows
+    .filter((entry) => normalizeBusinessInterviewScheduleStatus(entry.scheduleStatus) === 'scheduled')
+    .sort((left, right) => new Date(left.scheduledAt).getTime() - new Date(right.scheduledAt).getTime())
+
+  if (scheduledRows.length) {
+    const focusDate = new Date(String(scheduledRows[0].scheduledAt))
+    businessInterviewCalendarBaseDate.value = new Date(focusDate.getFullYear(), focusDate.getMonth(), 1)
+    businessInterviewSelectedCalendarDateKey.value = formatBusinessInterviewDateKey(focusDate)
+    return
+  }
+
+  const now = new Date()
+  businessInterviewCalendarBaseDate.value = new Date(now.getFullYear(), now.getMonth(), 1)
+  businessInterviewSelectedCalendarDateKey.value = formatBusinessInterviewDateKey(now)
+}
+const resetBusinessInterviewSchedulingForm = () => {
+  businessInterviewSchedulingForm.value = createBusinessInterviewSchedulingForm()
+  businessInterviewSchedulingFormError.value = ''
+}
+const refreshBusinessInterviewApplicants = async () => {
+  if (isBusinessInterviewRefreshing.value) return
+
+  isBusinessInterviewRefreshing.value = true
+  await new Promise((resolve) => setTimeout(resolve, 450))
+  isBusinessInterviewRefreshing.value = false
+  showPaymentToast('Applicant queue refreshed for interview scheduling.', 'success')
+}
+const createBusinessInterviewSchedule = () => {
+  if (!canEditBusinessModule('interview-scheduling')) {
+    showPaymentToast('Your role has view-only access for Interview Scheduling.', 'warning')
+    return
+  }
+
+  businessInterviewSchedulingFormError.value = ''
+  const selectedApplicant = businessInterviewFilteredApplicants.value.find(
+    (entry) => entry.id === businessInterviewSchedulingForm.value.applicationId,
+  )
+  if (!selectedApplicant) {
+    businessInterviewSchedulingFormError.value = 'Please select an accepted applicant for the selected job.'
+    return
+  }
+
+  if (!hasBusinessInterviewPassedTechnicalAssessment(selectedApplicant.id)) {
+    businessInterviewSchedulingFormError.value = resolveBusinessInterviewTechnicalStage(selectedApplicant.id).text
+    return
+  }
+
+  if (!businessInterviewAvailableInterviewTypeOptions.value.some(
+    (option) => option.value === businessInterviewSchedulingForm.value.interviewType,
+  )) {
+    businessInterviewSchedulingFormError.value = 'Invalid interview type for this applicant stage.'
+    return
+  }
+
+  const scheduleTimestamp = Date.parse(businessInterviewSchedulingForm.value.scheduledAt)
+  if (Number.isNaN(scheduleTimestamp) || scheduleTimestamp < Date.now()) {
+    businessInterviewSchedulingFormError.value = 'Please select a valid future date and time.'
+    return
+  }
+
+  const duplicateSchedule = businessInterviewSchedules.value.find((entry) =>
+    entry.applicationId === selectedApplicant.id
+    && entry.interviewType === businessInterviewSchedulingForm.value.interviewType
+    && normalizeBusinessInterviewScheduleStatus(entry.scheduleStatus) !== 'cancelled',
+  )
+  if (duplicateSchedule) {
+    businessInterviewSchedulingFormError.value = `A scheduled ${businessInterviewSchedulingForm.value.interviewType} interview already exists for this applicant.`
+    return
+  }
+
+  const nextSchedule = {
+    id: createBusinessInterviewScheduleId(),
+    applicationId: selectedApplicant.id,
+    applicantName: selectedApplicant.applicantName,
+    applicantEmail: selectedApplicant.applicantEmail,
+    applicantId: selectedApplicant.applicantId,
+    jobTitle: selectedApplicant.jobTitle,
+    interviewType: businessInterviewSchedulingForm.value.interviewType,
+    scheduledAt: new Date(scheduleTimestamp).toISOString(),
+    mode: businessInterviewSchedulingForm.value.mode,
+    locationOrLink: businessInterviewSchedulingForm.value.locationOrLink.trim(),
+    interviewer: businessInterviewSchedulingForm.value.interviewer.trim(),
+    notes: businessInterviewSchedulingForm.value.notes.trim(),
+    scheduleStatus: 'scheduled',
+  }
+
+  businessInterviewSchedules.value = [
+    nextSchedule,
+    ...businessInterviewSchedules.value,
+  ]
+
+  const createdDate = new Date(nextSchedule.scheduledAt)
+  businessInterviewSelectedCalendarDateKey.value = formatBusinessInterviewDateKey(createdDate)
+  businessInterviewCalendarBaseDate.value = new Date(createdDate.getFullYear(), createdDate.getMonth(), 1)
+  resetBusinessInterviewSchedulingForm()
+  showPaymentToast('Interview schedule created. Review it in the Interview Status tab.', 'success')
+}
+const shiftBusinessInterviewCalendarMonth = (offset) => {
+  businessInterviewCalendarBaseDate.value = new Date(
+    businessInterviewCalendarBaseDate.value.getFullYear(),
+    businessInterviewCalendarBaseDate.value.getMonth() + offset,
+    1,
+  )
+}
+const selectBusinessInterviewCalendarDay = (day) => {
+  if (!day?.dateKey || day.isPastDate) return
+
+  businessInterviewSelectedCalendarDateKey.value = day.dateKey
+  const currentTime = String(businessInterviewSchedulingForm.value.scheduledAt || '').includes('T')
+    ? businessInterviewSchedulingForm.value.scheduledAt.slice(11, 16)
+    : '09:00'
+
+  businessInterviewSchedulingForm.value = {
+    ...businessInterviewSchedulingForm.value,
+    scheduledAt: `${day.dateKey}T${currentTime}`,
+  }
+}
+syncBusinessInterviewCalendar(businessInterviewSchedules.value)
+
+const createTrainingTemplateQuestion = (type) => ({
+  id: createTrainingQuestionId(),
+  type,
+  label: '',
+  helpText: '',
+  required: false,
+  options: buildTemplateQuestionOptions(type),
+})
+
+const cloneTrainingTemplateQuestion = (question = {}) => {
+  const resolvedType = trainingQuestionTypeOptions.some((item) => item.value === question?.type)
+    ? question.type
+    : 'multiple-choice'
+  const resolvedOptions = Array.isArray(question?.options)
+    ? question.options.map((option) => String(option || ''))
+    : buildTemplateQuestionOptions(resolvedType)
+
+  return {
+    id: String(question?.id || createTrainingQuestionId()),
+    type: resolvedType,
+    label: String(question?.label || ''),
+    helpText: String(question?.helpText || ''),
+    required: Boolean(question?.required),
+    options: resolvedOptions.length ? resolvedOptions : buildTemplateQuestionOptions(resolvedType),
   }
 }
 
-const trainingTemplateDraft = ref({
+const createEmptyTrainingTemplateDraft = () => ({
   title: '',
   description: '',
   questions: [
@@ -523,16 +2878,532 @@ const trainingTemplateDraft = ref({
   ],
 })
 
+const normalizeTrainingTemplateRecord = (template = {}) => ({
+  id: String(template?.id || createTrainingTemplateId()),
+  title: String(template?.title || ''),
+  description: String(template?.description || ''),
+  questions: Array.isArray(template?.questions) && template.questions.length
+    ? template.questions.map((question) => cloneTrainingTemplateQuestion(question))
+    : [createTrainingTemplateQuestion('multiple-choice')],
+  updatedAt: String(template?.updatedAt || new Date().toISOString()),
+})
+
+const createTrainingTemplateDraftFromRecord = (template = {}) => {
+  const normalized = normalizeTrainingTemplateRecord(template)
+
+  return {
+    title: normalized.title,
+    description: normalized.description,
+    questions: normalized.questions.map((question) => cloneTrainingTemplateQuestion(question)),
+  }
+}
+
+const resolveTrainingTemplatesTab = (preferredTab = 'builder') => {
+  if (preferredTab === 'assignments' && canViewTrainingAssignments.value) return 'assignments'
+  if (preferredTab === 'builder' && canViewTrainingTemplateBuilder.value) return 'builder'
+  if (canViewTrainingTemplateBuilder.value) return 'builder'
+  if (canViewTrainingAssignments.value) return 'assignments'
+  return 'builder'
+}
+
+const setTrainingTemplatesTab = (preferredTab = 'builder') => {
+  trainingTemplatesTab.value = resolveTrainingTemplatesTab(preferredTab)
+}
+
+const trainingTemplateDraft = ref(createEmptyTrainingTemplateDraft())
+
+const loadTrainingTemplateForEdit = (templateId) => {
+  const selectedTemplate = trainingTemplateLibrary.value.find((template) => template.id === templateId)
+
+  if (!selectedTemplate) return
+
+  editingTrainingTemplateId.value = selectedTemplate.id
+  trainingTemplateDraft.value = createTrainingTemplateDraftFromRecord(selectedTemplate)
+}
+
+const handleTrainingTemplateSelection = (templateId) => {
+  if (!templateId) {
+    startNewTrainingTemplate()
+    return
+  }
+
+  loadTrainingTemplateForEdit(templateId)
+}
+
+const startNewTrainingTemplate = () => {
+  if (!canEditBusinessModule('training-templates')) {
+    showPaymentToast('Your role has view-only access for Training Templates.', 'warning')
+    return
+  }
+
+  editingTrainingTemplateId.value = ''
+  trainingTemplateDraft.value = createEmptyTrainingTemplateDraft()
+}
+
 const addTrainingTemplateQuestion = () => {
+  if (!canEditBusinessModule('training-templates')) {
+    showPaymentToast('Your role has view-only access for Training Templates.', 'warning')
+    return
+  }
+
   trainingTemplateDraft.value.questions.push(createTrainingTemplateQuestion(selectedTrainingQuestionType.value))
 }
 
 const removeTrainingTemplateQuestion = (questionId) => {
+  if (!canEditBusinessModule('training-templates')) {
+    showPaymentToast('Your role has view-only access for Training Templates.', 'warning')
+    return
+  }
+
+  if (trainingTemplateDraft.value.questions.length <= 1) {
+    showPaymentToast('Keep at least one question in the training template.', 'warning')
+    return
+  }
+
   trainingTemplateDraft.value.questions = trainingTemplateDraft.value.questions.filter((question) => question.id !== questionId)
+}
+
+const saveTrainingTemplate = () => {
+  if (!canEditBusinessModule('training-templates')) {
+    showPaymentToast('Your role has view-only access for Training Templates.', 'warning')
+    return
+  }
+
+  const normalizedTitle = String(trainingTemplateDraft.value.title || '').trim()
+  if (!normalizedTitle) {
+    showPaymentToast('Add a template title before saving the training template.', 'warning')
+    return
+  }
+
+  const isEditingExistingTemplate = Boolean(editingTrainingTemplateId.value)
+  const nextRecord = normalizeTrainingTemplateRecord({
+    ...trainingTemplateDraft.value,
+    id: editingTrainingTemplateId.value || createTrainingTemplateId(),
+    title: normalizedTitle,
+    updatedAt: new Date().toISOString(),
+  })
+
+  trainingTemplateLibrary.value = [
+    nextRecord,
+    ...trainingTemplateLibrary.value.filter((template) => template.id !== nextRecord.id),
+  ]
+  editingTrainingTemplateId.value = nextRecord.id
+  trainingTemplateDraft.value = createTrainingTemplateDraftFromRecord(nextRecord)
+  showPaymentToast(
+    isEditingExistingTemplate
+      ? 'Training template updated in your library.'
+      : 'Training template saved to your library.',
+    'success',
+  )
+}
+
+const assignableTrainingTemplates = computed(() => {
+  const savedTemplates = trainingTemplateLibrary.value.map((template) => ({
+    id: template.id,
+    title: template.title || 'Untitled training template',
+  }))
+  const usedIds = new Set(savedTemplates.map((template) => template.id))
+
+  return [
+    ...savedTemplates,
+    ...fallbackAssignableTrainingTemplates.filter((template) => !usedIds.has(template.id)),
+  ]
+})
+
+const assignedTrainingTemplateRows = computed(() =>
+  trainingTemplateAssignments.value.filter((member) => member.assignmentStatus === 'Assigned'),
+)
+
+const getAssignableTrainingTemplateLabel = (templateId) =>
+  assignableTrainingTemplates.value.find((template) => template.id === templateId)?.title || 'Unassigned'
+
+const assignTrainingTemplateToMember = (memberId) => {
+  if (!canEditTrainingAssignments.value) {
+    showPaymentToast('Your role has view-only access for Assign Templates.', 'warning')
+    return
+  }
+
+  const targetMember = trainingTemplateAssignments.value.find((member) => member.id === memberId)
+  if (!targetMember) return
+
+  if (!targetMember.selectedTemplateId) {
+    showPaymentToast('Select a template before assigning it to the team member.', 'warning')
+    return
+  }
+
+  targetMember.assignmentStatus = 'Assigned'
+  targetMember.progressStatus = 'Not Started'
+  targetMember.assignedAt = new Intl.DateTimeFormat('en-PH', {
+    month: 'short',
+    day: '2-digit',
+    year: 'numeric',
+  }).format(new Date())
+  showPaymentToast(`Training template assigned to ${targetMember.name}.`, 'success')
 }
 
 const resolveTrainingQuestionTypeMeta = (type) =>
   trainingQuestionTypeOptions.find((item) => item.value === type) || trainingQuestionTypeOptions[0]
+
+const createAssessmentTemplateQuestion = (type) => ({
+  id: createAssessmentQuestionId(),
+  type,
+  label: '',
+  helpText: '',
+  required: false,
+  options: buildTemplateQuestionOptions(type),
+  correctOptionIndex: null,
+})
+
+const cloneAssessmentTemplateQuestion = (question = {}) => {
+  const resolvedType = trainingQuestionTypeOptions.some((item) => item.value === question?.type)
+    ? question.type
+    : 'multiple-choice'
+  const resolvedOptions = Array.isArray(question?.options)
+    ? question.options.map((option) => String(option || ''))
+    : buildTemplateQuestionOptions(resolvedType)
+
+  return {
+    id: String(question?.id || createAssessmentQuestionId()),
+    type: resolvedType,
+    label: String(question?.label || ''),
+    helpText: String(question?.helpText || ''),
+    required: Boolean(question?.required),
+    options: resolvedOptions.length ? resolvedOptions : buildTemplateQuestionOptions(resolvedType),
+    correctOptionIndex:
+      resolvedType === 'multiple-choice'
+        && Number.isInteger(question?.correctOptionIndex)
+        && question.correctOptionIndex >= 0
+        && question.correctOptionIndex < resolvedOptions.length
+        ? question.correctOptionIndex
+        : null,
+  }
+}
+
+const createEmptyAssessmentTemplateDraft = () => ({
+  title: '',
+  description: '',
+  instructions: '',
+  questions: [
+    createAssessmentTemplateQuestion('multiple-choice'),
+  ],
+})
+
+const normalizeAssessmentTemplateRecord = (template = {}) => ({
+  id: String(template?.id || createAssessmentTemplateId()),
+  title: String(template?.title || ''),
+  description: String(template?.description || ''),
+  instructions: String(template?.instructions || ''),
+  questions: Array.isArray(template?.questions) && template.questions.length
+    ? template.questions.map((question) => cloneAssessmentTemplateQuestion(question))
+    : [createAssessmentTemplateQuestion('multiple-choice')],
+  updatedAt: String(template?.updatedAt || new Date().toISOString()),
+})
+
+const createAssessmentTemplateDraftFromRecord = (template = {}) => {
+  const normalized = normalizeAssessmentTemplateRecord(template)
+
+  return {
+    title: normalized.title,
+    description: normalized.description,
+    instructions: normalized.instructions,
+    questions: normalized.questions.map((question) => cloneAssessmentTemplateQuestion(question)),
+  }
+}
+
+const assessmentTemplateDraft = ref(createEmptyAssessmentTemplateDraft())
+
+const assignableAssessmentTemplates = computed(() => {
+  const savedTemplates = assessmentTemplateLibrary.value.map((template) => ({
+    id: template.id,
+    title: template.title || 'Untitled assessment template',
+  }))
+  const usedIds = new Set(savedTemplates.map((template) => template.id))
+
+  return [
+    ...savedTemplates,
+    ...fallbackAssignableAssessmentTemplates.filter((template) => !usedIds.has(template.id)),
+  ]
+})
+
+const assignedApplicantTemplateRows = computed(() =>
+  approvedApplicantTemplateAssignments.value.filter((applicant) => applicant.assignmentStatus === 'Assigned'),
+)
+
+const formatAssessmentTemplateUpdatedAt = (value) => {
+  const parsedValue = new Date(value)
+
+  if (Number.isNaN(parsedValue.getTime())) {
+    return 'Recently updated'
+  }
+
+  return new Intl.DateTimeFormat('en-PH', {
+    month: 'short',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  }).format(parsedValue)
+}
+
+const loadAssessmentTemplateForEdit = (templateId) => {
+  const selectedTemplate = assessmentTemplateLibrary.value.find((template) => template.id === templateId)
+
+  if (!selectedTemplate) return
+
+  editingAssessmentTemplateId.value = selectedTemplate.id
+  assessmentTemplateDraft.value = createAssessmentTemplateDraftFromRecord(selectedTemplate)
+}
+
+const handleAssessmentTemplateSelection = (templateId) => {
+  if (!templateId) {
+    startNewAssessmentTemplate()
+    return
+  }
+
+  loadAssessmentTemplateForEdit(templateId)
+}
+
+const startNewAssessmentTemplate = () => {
+  if (!canEditBusinessModule('assessment-management')) {
+    showPaymentToast('Your role has view-only access for Assessment Management.', 'warning')
+    return
+  }
+
+  editingAssessmentTemplateId.value = ''
+  assessmentTemplateDraft.value = createEmptyAssessmentTemplateDraft()
+}
+
+const addAssessmentTemplateQuestion = () => {
+  if (!canEditBusinessModule('assessment-management')) {
+    showPaymentToast('Your role has view-only access for Assessment Management.', 'warning')
+    return
+  }
+
+  assessmentTemplateDraft.value.questions.push(createAssessmentTemplateQuestion(selectedAssessmentQuestionType.value))
+}
+
+const removeAssessmentTemplateQuestion = (questionId) => {
+  if (!canEditBusinessModule('assessment-management')) {
+    showPaymentToast('Your role has view-only access for Assessment Management.', 'warning')
+    return
+  }
+
+  if (assessmentTemplateDraft.value.questions.length <= 1) {
+    showPaymentToast('Keep at least one question in the assessment template.', 'warning')
+    return
+  }
+
+  assessmentTemplateDraft.value.questions = assessmentTemplateDraft.value.questions.filter((question) => question.id !== questionId)
+}
+
+const addAssessmentTemplateOption = (questionId) => {
+  if (!canEditBusinessModule('assessment-management')) {
+    showPaymentToast('Your role has view-only access for Assessment Management.', 'warning')
+    return
+  }
+
+  const targetQuestion = assessmentTemplateDraft.value.questions.find((question) => question.id === questionId)
+  if (!targetQuestion || !['multiple-choice', 'checkboxes'].includes(targetQuestion.type)) return
+
+  targetQuestion.options.push('')
+}
+
+const setAssessmentTemplateCorrectOption = (questionId, optionIndex) => {
+  if (!canEditBusinessModule('assessment-management')) {
+    showPaymentToast('Your role has view-only access for Assessment Management.', 'warning')
+    return
+  }
+
+  const targetQuestion = assessmentTemplateDraft.value.questions.find((question) => question.id === questionId)
+  if (!targetQuestion || targetQuestion.type !== 'multiple-choice') return
+
+  targetQuestion.correctOptionIndex = optionIndex
+}
+
+const removeAssessmentTemplateOption = (questionId, optionIndex) => {
+  if (!canEditBusinessModule('assessment-management')) {
+    showPaymentToast('Your role has view-only access for Assessment Management.', 'warning')
+    return
+  }
+
+  const targetQuestion = assessmentTemplateDraft.value.questions.find((question) => question.id === questionId)
+  if (!targetQuestion || !['multiple-choice', 'checkboxes'].includes(targetQuestion.type)) return
+
+  if (targetQuestion.options.length <= 2) {
+    showPaymentToast('Keep at least two answer options in a selectable question.', 'warning')
+    return
+  }
+
+  targetQuestion.options = targetQuestion.options.filter((_, index) => index !== optionIndex)
+  if (targetQuestion.correctOptionIndex === optionIndex) {
+    targetQuestion.correctOptionIndex = null
+  } else if (targetQuestion.correctOptionIndex !== null && targetQuestion.correctOptionIndex > optionIndex) {
+    targetQuestion.correctOptionIndex -= 1
+  }
+}
+
+const saveAssessmentTemplate = () => {
+  if (!canEditBusinessModule('assessment-management')) {
+    showPaymentToast('Your role has view-only access for Assessment Management.', 'warning')
+    return
+  }
+
+  const normalizedTitle = String(assessmentTemplateDraft.value.title || '').trim()
+  if (!normalizedTitle) {
+    showPaymentToast('Add a template title before saving the assessment.', 'warning')
+    return
+  }
+
+  const isEditingExistingTemplate = Boolean(editingAssessmentTemplateId.value)
+  const nextRecord = normalizeAssessmentTemplateRecord({
+    ...assessmentTemplateDraft.value,
+    id: editingAssessmentTemplateId.value || createAssessmentTemplateId(),
+    title: normalizedTitle,
+    updatedAt: new Date().toISOString(),
+  })
+
+  assessmentTemplateLibrary.value = [
+    nextRecord,
+    ...assessmentTemplateLibrary.value.filter((template) => template.id !== nextRecord.id),
+  ]
+  editingAssessmentTemplateId.value = nextRecord.id
+  assessmentTemplateDraft.value = createAssessmentTemplateDraftFromRecord(nextRecord)
+  showPaymentToast(
+    isEditingExistingTemplate
+      ? 'Assessment template updated in your library.'
+      : 'Assessment template saved to your library.',
+    'success',
+  )
+}
+
+const getAssignableTemplateLabel = (templateId) =>
+  assignableAssessmentTemplates.value.find((template) => template.id === templateId)?.title || 'Unassigned'
+
+const assignAssessmentTemplateToApplicant = (applicantId) => {
+  if (!canEditBusinessModule('assessment-management')) {
+    showPaymentToast('Your role has view-only access for Assessment Management.', 'warning')
+    return
+  }
+
+  const targetApplicant = approvedApplicantTemplateAssignments.value.find((applicant) => applicant.id === applicantId)
+  if (!targetApplicant) return
+
+  if (!targetApplicant.selectedTemplateId) {
+    showPaymentToast('Select a template before assigning it to the applicant.', 'warning')
+    return
+  }
+
+  targetApplicant.assignmentStatus = 'Assigned'
+  targetApplicant.assignedAt = new Intl.DateTimeFormat('en-PH', {
+    month: 'short',
+    day: '2-digit',
+    year: 'numeric',
+  }).format(new Date())
+  showPaymentToast(`Template assigned to ${targetApplicant.name}.`, 'success')
+}
+
+const persistAssessmentTemplateLibrary = () => {
+  if (!authUser.value) return
+
+  localStorage.setItem(
+    getBusinessScopedStorageKey(BUSINESS_ASSESSMENT_TEMPLATE_STATE_STORAGE_KEY),
+    JSON.stringify(assessmentTemplateLibrary.value),
+  )
+}
+
+const restoreAssessmentTemplateLibrary = () => {
+  if (!authUser.value) {
+    assessmentTemplateLibrary.value = []
+    editingAssessmentTemplateId.value = ''
+    assessmentTemplateDraft.value = createEmptyAssessmentTemplateDraft()
+    return
+  }
+
+  try {
+    const scopedKey = getBusinessScopedStorageKey(BUSINESS_ASSESSMENT_TEMPLATE_STATE_STORAGE_KEY)
+    const legacyScopedKey = findLegacyBusinessStorageKey(BUSINESS_ASSESSMENT_TEMPLATE_STATE_STORAGE_KEY)
+    const unscopedLegacyKey = localStorage.getItem(BUSINESS_ASSESSMENT_TEMPLATE_STATE_STORAGE_KEY) !== null
+      ? BUSINESS_ASSESSMENT_TEMPLATE_STATE_STORAGE_KEY
+      : ''
+    const storageKey =
+      localStorage.getItem(scopedKey) !== null
+        ? scopedKey
+        : legacyScopedKey || unscopedLegacyKey || scopedKey
+    const rawTemplates = JSON.parse(
+      localStorage.getItem(storageKey) || '[]',
+    )
+    const restoredTemplates = Array.isArray(rawTemplates)
+      ? rawTemplates.map((template) => normalizeAssessmentTemplateRecord(template))
+      : []
+
+    assessmentTemplateLibrary.value = restoredTemplates
+    if (restoredTemplates.length && storageKey && storageKey !== scopedKey) {
+      persistAssessmentTemplateLibrary()
+    }
+
+    if (restoredTemplates.length) {
+      editingAssessmentTemplateId.value = restoredTemplates[0].id
+      assessmentTemplateDraft.value = createAssessmentTemplateDraftFromRecord(restoredTemplates[0])
+      return
+    }
+  } catch {
+    assessmentTemplateLibrary.value = []
+  }
+
+  editingAssessmentTemplateId.value = ''
+  assessmentTemplateDraft.value = createEmptyAssessmentTemplateDraft()
+}
+
+const persistTrainingTemplateLibrary = () => {
+  if (!authUser.value) return
+
+  localStorage.setItem(
+    getBusinessScopedStorageKey(BUSINESS_TRAINING_TEMPLATE_STATE_STORAGE_KEY),
+    JSON.stringify(trainingTemplateLibrary.value),
+  )
+}
+
+const restoreTrainingTemplateLibrary = () => {
+  if (!authUser.value) {
+    trainingTemplateLibrary.value = []
+    editingTrainingTemplateId.value = ''
+    trainingTemplateDraft.value = createEmptyTrainingTemplateDraft()
+    return
+  }
+
+  try {
+    const scopedKey = getBusinessScopedStorageKey(BUSINESS_TRAINING_TEMPLATE_STATE_STORAGE_KEY)
+    const legacyScopedKey = findLegacyBusinessStorageKey(BUSINESS_TRAINING_TEMPLATE_STATE_STORAGE_KEY)
+    const unscopedLegacyKey = localStorage.getItem(BUSINESS_TRAINING_TEMPLATE_STATE_STORAGE_KEY) !== null
+      ? BUSINESS_TRAINING_TEMPLATE_STATE_STORAGE_KEY
+      : ''
+    const storageKey =
+      localStorage.getItem(scopedKey) !== null
+        ? scopedKey
+        : legacyScopedKey || unscopedLegacyKey || scopedKey
+    const rawTemplates = JSON.parse(
+      localStorage.getItem(storageKey) || '[]',
+    )
+    const restoredTemplates = Array.isArray(rawTemplates)
+      ? rawTemplates.map((template) => normalizeTrainingTemplateRecord(template))
+      : []
+
+    trainingTemplateLibrary.value = restoredTemplates
+    if (restoredTemplates.length && storageKey && storageKey !== scopedKey) {
+      persistTrainingTemplateLibrary()
+    }
+
+    if (restoredTemplates.length) {
+      editingTrainingTemplateId.value = restoredTemplates[0].id
+      trainingTemplateDraft.value = createTrainingTemplateDraftFromRecord(restoredTemplates[0])
+      return
+    }
+  } catch {
+    trainingTemplateLibrary.value = []
+  }
+
+  editingTrainingTemplateId.value = ''
+  trainingTemplateDraft.value = createEmptyTrainingTemplateDraft()
+}
 
 const syncProfileFormFromAuthUser = () => {
   profileForm.value = {
@@ -764,9 +3635,9 @@ const getBusinessAccountIdentity = (user = authUser.value) => {
   if (!user) return ''
 
   return [
-    user.id,
-    user.email,
-    user.role,
+    user.workspace_owner_id || user.workspaceOwnerId || user.id,
+    user.workspace_owner_email || user.workspaceOwnerEmail || user.email,
+    user.workspace_owner_role || user.workspaceOwnerRole || user.role,
   ]
     .map((value) => String(value || '').trim().toLowerCase())
     .filter(Boolean)
@@ -778,8 +3649,18 @@ const currentBusinessAccountIdentity = computed(() => getBusinessAccountIdentity
 const findLegacyBusinessStorageKey = (baseKey) => {
   if (typeof window === 'undefined' || !authUser.value) return ''
 
-  const normalizedEmail = String(authUser.value.email || '').trim().toLowerCase()
-  const normalizedRole = String(authUser.value.role || '').trim().toLowerCase()
+  const normalizedEmail = String(
+    authUser.value.workspace_owner_email
+    || authUser.value.workspaceOwnerEmail
+    || authUser.value.email
+    || '',
+  ).trim().toLowerCase()
+  const normalizedRole = String(
+    authUser.value.workspace_owner_role
+    || authUser.value.workspaceOwnerRole
+    || authUser.value.role
+    || '',
+  ).trim().toLowerCase()
   if (!normalizedEmail) return ''
 
   for (let index = 0; index < localStorage.length; index += 1) {
@@ -793,6 +3674,10 @@ const findLegacyBusinessStorageKey = (baseKey) => {
   }
 
   return ''
+}
+
+function hasPersistedBusinessPermissionRoles() {
+  return Boolean(readPersistedBusinessPermissionRolesState())
 }
 
 const isPaymentHistoryOwnedByCurrentBusiness = (entry) => {
@@ -899,22 +3784,36 @@ const restoreBusinessSubscriptionState = () => {
     if (!rawState) return
 
     const parsedState = JSON.parse(rawState)
-    const restoreWorkspaceView = (isPremium = false) => {
+    const restoreWorkspaceView = () => {
       const allowedSubscriptionViews = ['plans', 'history']
       const nextSubscriptionView = allowedSubscriptionViews.includes(parsedState?.subscriptionView)
         ? parsedState.subscriptionView
         : 'plans'
+      const restoredSection = parsedState?.activeSection === 'assign-templates'
+        ? 'training-templates'
+        : parsedState?.activeSection
 
-      if (isPremium && sidebarGroups.value.some((group) => group.items.some((item) => item.id === parsedState?.activeSection))) {
-        activeSection.value = parsedState.activeSection
-        const matchingGroup = sidebarGroups.value.find((group) => group.items.some((item) => item.id === parsedState?.activeSection))
+      if (parsedState?.activeSection === 'assign-templates') {
+        setTrainingTemplatesTab('assignments')
+      }
+
+      if (sidebarGroups.value.some((group) => group.items.some((item) => item.id === restoredSection))) {
+        activeSection.value = restoredSection
+        const matchingGroup = sidebarGroups.value.find((group) => group.items.some((item) => item.id === restoredSection))
         activeSidebarGroup.value = matchingGroup?.id || 'dashboard'
-        subscriptionView.value = parsedState.activeSection === 'subscriptions' ? nextSubscriptionView : 'plans'
+        subscriptionView.value = restoredSection === 'subscriptions' ? nextSubscriptionView : 'plans'
         return
       }
 
-      activeSection.value = 'subscriptions'
-      activeSidebarGroup.value = 'subscriptions'
+      if (restoredSection === 'subscriptions' || restoredSection === 'profile') {
+        activeSection.value = restoredSection
+        activeSidebarGroup.value = sidebarGroups.value[0]?.id || 'dashboard'
+        subscriptionView.value = restoredSection === 'subscriptions' ? nextSubscriptionView : 'plans'
+        return
+      }
+
+      activeSection.value = sidebarGroups.value[0]?.items?.[0]?.id || 'dashboard'
+      activeSidebarGroup.value = sidebarGroups.value[0]?.id || 'dashboard'
       subscriptionView.value = nextSubscriptionView
     }
     const trialStartedAt = parsedState?.premiumTrialStartedAt ? new Date(parsedState.premiumTrialStartedAt) : null
@@ -928,7 +3827,7 @@ const restoreBusinessSubscriptionState = () => {
         activeSubscriptionMode.value = 'paid'
         premiumTrialStartedAt.value = null
         premiumPaidStartedAt.value = hasValidPaidDate ? paidStartedAt : new Date()
-        restoreWorkspaceView(true)
+        restoreWorkspaceView()
         if (storageKey && storageKey !== getBusinessSubscriptionStorageKey()) {
           persistBusinessSubscriptionState()
         }
@@ -944,7 +3843,7 @@ const restoreBusinessSubscriptionState = () => {
           activeSubscriptionMode.value = 'trial'
           premiumTrialStartedAt.value = trialStartedAt
           premiumPaidStartedAt.value = null
-          restoreWorkspaceView(true)
+          restoreWorkspaceView()
           if (storageKey && storageKey !== getBusinessSubscriptionStorageKey()) {
             persistBusinessSubscriptionState()
           }
@@ -960,7 +3859,8 @@ const restoreBusinessSubscriptionState = () => {
   activeSubscriptionMode.value = 'none'
   premiumTrialStartedAt.value = null
   premiumPaidStartedAt.value = null
-  activeSection.value = 'subscriptions'
+  activeSection.value = sidebarGroups.value[0]?.items?.[0]?.id || 'dashboard'
+  activeSidebarGroup.value = sidebarGroups.value[0]?.id || 'dashboard'
   subscriptionView.value = 'plans'
   persistBusinessSubscriptionState()
 }
@@ -1100,8 +4000,8 @@ const activeSubscriptionOverview = computed(() => {
 })
 
 const firstPremiumSidebarGuideItemId = computed(() => {
-  const matchingItem = premiumAssessmentItems.find((item) => !seenPremiumNavItems.value.includes(item.id))
-  return matchingItem?.id || premiumAssessmentItems[0]?.id || ''
+  const matchingItem = premiumNavigationItems.find((item) => !seenPremiumNavItems.value.includes(item.id))
+  return matchingItem?.id || premiumNavigationItems[0]?.id || ''
 })
 
 const premiumWelcomeGuideSteps = computed(() => [
@@ -1135,7 +4035,7 @@ const premiumWelcomeGuideSteps = computed(() => [
     badge: 'New premium tools',
     title: 'Watch for the red NEW tags in the sidebar',
     description:
-      'These red tags point to the premium tools that just opened for your account, including templates, scheduling, and assessments.',
+      'These red tags point to the premium tools that just opened for your account, including assessments, interview scheduling, and training tools.',
     note: 'Open any of these when you are ready to explore the new premium workspace.',
     actionLabel: 'Finish',
     target: 'sidebar-new',
@@ -1243,7 +4143,8 @@ const syncPremiumWelcomeGuideStep = async (step) => {
   }
 
   if (step === 1) {
-    activeSection.value = 'job-post'
+    activeSection.value = 'job-posting'
+    jobPostingTab.value = 'posted'
   }
 
   await nextTick()
@@ -1481,41 +4382,33 @@ const saveBusinessProfile = () => {
 const openSidebarGroup = (group) => {
   if (!group) return
 
-  if (activeSubscriptionPlan.value !== 'premium' && group.id !== 'subscriptions') {
-    activeSection.value = 'subscriptions'
-    activeSidebarGroup.value = 'subscriptions'
-    return
-  }
-
   activeSidebarGroup.value = group.id
   activeSection.value = group.items?.[0]?.id || group.id
+  if (activeSection.value === 'job-posting') setJobPostingDefaultTab()
 
-  if (group.id === 'assessment') {
-    const nextSeenItems = premiumAssessmentItems
-      .map((assessmentItem) => assessmentItem.id)
-      .filter((assessmentId) => !seenPremiumNavItems.value.includes(assessmentId))
-    if (nextSeenItems.length) {
-      seenPremiumNavItems.value = [...seenPremiumNavItems.value, ...nextSeenItems]
-      persistSeenPremiumNavItems()
-    }
-    return
+  const nextSeenItems = (group.items || [])
+    .map((item) => item.id)
+    .filter((itemId) =>
+      premiumNavigationItems.some((premiumItem) => premiumItem.id === itemId)
+      && !seenPremiumNavItems.value.includes(itemId),
+    )
+
+  if (nextSeenItems.length) {
+    seenPremiumNavItems.value = [...seenPremiumNavItems.value, ...nextSeenItems]
+    persistSeenPremiumNavItems()
   }
 }
 
 const handleSidebarSectionClick = (item) => {
   if (!item) return
 
-  if (activeSubscriptionPlan.value !== 'premium' && item.id !== 'subscriptions') {
-    activeSection.value = 'subscriptions'
-    activeSidebarGroup.value = 'subscriptions'
-    return
-  }
-
   activeSection.value = item.id
+  if (item.id === 'job-posting') setJobPostingDefaultTab()
+  if (item.id === 'training-templates') setTrainingTemplatesTab(trainingTemplatesTab.value)
   const matchingGroup = sidebarGroups.value.find((group) => group.items.some((groupItem) => groupItem.id === item.id))
   if (matchingGroup) activeSidebarGroup.value = matchingGroup.id
 
-  if (item.isNew && !seenPremiumNavItems.value.includes(item.id)) {
+  if (premiumNavigationItems.some((premiumItem) => premiumItem.id === item.id) && !seenPremiumNavItems.value.includes(item.id)) {
     seenPremiumNavItems.value = [...seenPremiumNavItems.value, item.id]
     persistSeenPremiumNavItems()
   }
@@ -1561,33 +4454,88 @@ const clearPaymentToastTimeout = () => {
 
 const getPaymentToastTitle = (message, tone = 'error') => {
   if (tone === 'success') return 'Success'
+  if (tone === 'warning') return 'Please Confirm'
 
   const normalizedMessage = String(message || '').trim().toLowerCase()
   if (normalizedMessage.includes('contact number')) return 'Contact number required'
   if (normalizedMessage.includes('full name')) return 'Full name required'
   if (normalizedMessage.includes('business email')) return 'Business email required'
   if (normalizedMessage.includes('please complete')) return 'Missing information'
+  if (normalizedMessage.includes('job post action is blocked in firebase')) return 'Deployment needed'
   return 'Error'
 }
 
 const closePaymentToast = () => {
   clearPaymentToastTimeout()
-  paymentToast.value.visible = false
+  paymentToast.value = createPaymentToastState()
 }
 
-const showPaymentToast = (message, tone = 'error') => {
+const handlePaymentToastAction = (action) => {
+  if (typeof action?.onClick === 'function') {
+    action.onClick()
+  }
+}
+
+const showPaymentToast = (message, tone = 'error', options = {}) => {
   clearPaymentToastTimeout()
+  const actions = Array.isArray(options.actions)
+    ? options.actions
+      .filter((action) => String(action?.label || '').trim() && typeof action?.onClick === 'function')
+      .map((action) => ({
+        label: String(action.label).trim(),
+        variant: String(action.variant || 'primary').trim().toLowerCase(),
+        onClick: action.onClick,
+      }))
+    : []
+
   paymentToast.value = {
     visible: true,
-    title: getPaymentToastTitle(message, tone),
+    title: String(options.title || getPaymentToastTitle(message, tone)).trim(),
     message,
     tone,
+    actions,
   }
 
-  paymentToastTimeoutId.value = setTimeout(() => {
-    paymentToast.value.visible = false
-    paymentToastTimeoutId.value = null
-  }, 2600)
+  const duration = Number.isFinite(options.duration) ? options.duration : (actions.length ? 0 : 2600)
+  if (duration > 0) {
+    paymentToastTimeoutId.value = setTimeout(() => {
+      paymentToast.value = createPaymentToastState()
+      paymentToastTimeoutId.value = null
+    }, duration)
+  }
+}
+
+const showPaymentConfirmationToast = ({
+  title = 'Please Confirm',
+  message = '',
+  confirmLabel = 'Confirm',
+  confirmVariant = 'primary',
+  onConfirm,
+  cancelLabel = 'Cancel',
+} = {}) => {
+  showPaymentToast(message, 'warning', {
+    title,
+    duration: 0,
+    actions: [
+      {
+        label: cancelLabel,
+        variant: 'secondary',
+        onClick: () => {
+          closePaymentToast()
+        },
+      },
+      {
+        label: confirmLabel,
+        variant: confirmVariant,
+        onClick: async () => {
+          closePaymentToast()
+          if (typeof onConfirm === 'function') {
+            await onConfirm()
+          }
+        },
+      },
+    ],
+  })
 }
 
 const validatePaymentStepOne = () => {
@@ -2040,10 +4988,27 @@ const ensureEmployerAccess = async () => {
     return
   }
 
-  authUser.value = user
+  let resolvedUser = user
 
   try {
-    const status = await getAccountApprovalStatus(user.email)
+    const refreshedUser = await refreshStoredAuthUserProfile(user.id)
+    if (refreshedUser?.role === 'employer') {
+      resolvedUser = refreshedUser
+    }
+  } catch {
+    // Keep the stored session if the profile refresh fails.
+  }
+
+  if (!resolvedUser || resolvedUser.role !== 'employer') {
+    clearAuthSession()
+    await router.replace('/login')
+    return
+  }
+
+  authUser.value = resolvedUser
+
+  try {
+    const status = await getAccountApprovalStatus(resolvedUser.email)
     if (!status || status.status !== 'approved') {
       clearAuthSession()
       await router.replace('/login')
@@ -2054,13 +5019,41 @@ const ensureEmployerAccess = async () => {
   }
 }
 
+const startAuthUserProfileSync = () => {
+  stopAuthUserProfileSync()
+  stopAuthUserProfileSync = subscribeToStoredAuthUserProfile(
+    async (nextUser) => {
+      if (!nextUser) {
+        clearAuthSession()
+        await router.replace('/login')
+        return
+      }
+
+      authUser.value = {
+        ...(authUser.value || {}),
+        ...nextUser,
+      }
+    },
+    () => {},
+  )
+}
+
 onMounted(async () => {
   await ensureEmployerAccess()
+  if (!authUser.value) return
+
+  startAuthUserProfileSync()
+  startWorkspaceUserDirectorySync()
+  startWorkspaceJobPostsSync()
   restoreAdminPlanCatalog()
   restoreBusinessProfileState()
   syncProfileFormFromAuthUser()
   restoreBusinessSubscriptionState()
   restoreSeenPremiumNavItems()
+  restorePermissionRolesState()
+  restoreEmployeeDirectoryState()
+  restoreAssessmentTemplateLibrary()
+  restoreTrainingTemplateLibrary()
   paymentHistoryEntries.value = readStoredPaymentHistory()
   document.addEventListener('click', closeProfileMenu)
   window.addEventListener('message', handleMockPaymentMessage)
@@ -2073,6 +5066,117 @@ watch(authUser, () => {
   syncProfileFormFromAuthUser()
 })
 
+watch(selectedPermissionRole, (role) => {
+  permissionRoleLookupValue.value = isPermissionRoleEditMode.value
+    ? String(role?.name || '').trim()
+    : ''
+}, { immediate: true })
+
+watch(sidebarGroups, (groups) => {
+  if (!groups.length) return
+  if (!groups.some((group) => group.id === activeSidebarGroup.value)) {
+    activeSidebarGroup.value = groups[0].id
+  }
+})
+
+watch(activeSection, (nextSection) => {
+  if (nextSection === 'assign-templates') {
+    activeSection.value = 'training-templates'
+    setTrainingTemplatesTab('assignments')
+    activeSidebarGroup.value = 'training'
+    return
+  }
+
+  if (nextSection === 'job-posting') {
+    setJobPostingDefaultTab()
+  }
+
+  if (nextSection === 'training-templates') {
+    setTrainingTemplatesTab(trainingTemplatesTab.value)
+  }
+
+  const matchingGroup = sidebarGroups.value.find((group) => group.items.some((item) => item.id === nextSection))
+  if (matchingGroup) {
+    activeSidebarGroup.value = matchingGroup.id
+  }
+})
+
+watch(currentBusinessAccountIdentity, (nextIdentity, previousIdentity) => {
+  if (!nextIdentity || nextIdentity === previousIdentity) return
+  restorePermissionRolesState()
+  restoreEmployeeDirectoryState()
+  restoreAssessmentTemplateLibrary()
+  restoreTrainingTemplateLibrary()
+  startWorkspaceUserDirectorySync()
+  startWorkspaceJobPostsSync()
+})
+
+watch(
+  () => JSON.stringify(authUser.value?.workspace_permission_roles || authUser.value?.workspacePermissionRoles || []),
+  (nextValue, previousValue) => {
+    if (!authUser.value || nextValue === previousValue || isSavingPermissionRoles.value) return
+    restorePermissionRolesState()
+  },
+)
+
+watch(permissionRoles, (roles) => {
+  if (!Array.isArray(roles) || !roles.length) {
+    resetPermissionRolesToDefault()
+    return
+  }
+
+  if (!roles.some((role) => role.id === selectedPermissionRoleId.value)) {
+    selectedPermissionRoleId.value = roles[0].id
+  }
+
+  if (userAccountDraft.value.roleId && !roles.some((role) => role.id === userAccountDraft.value.roleId)) {
+    userAccountDraft.value = {
+      ...userAccountDraft.value,
+      roleId: '',
+    }
+  }
+}, { deep: true })
+
+watch(() => employeeDraft.value.linkedUserId, (linkedUserId) => {
+  if (!linkedUserId) return
+  applyLinkedUserToEmployeeDraft(linkedUserId)
+})
+
+watch(employeeDirectory, () => {
+  persistEmployeeDirectoryState()
+}, { deep: true })
+
+watch(() => businessInterviewSchedulingForm.value.selectedJobKey, () => {
+  businessInterviewSchedulingForm.value = {
+    ...businessInterviewSchedulingForm.value,
+    applicationId: '',
+    interviewType: 'initial',
+  }
+  businessInterviewSchedulingFormError.value = ''
+})
+
+watch(businessInterviewAvailableInterviewTypeOptions, (options) => {
+  const firstAllowedType = options[0]?.value || 'initial'
+  if (options.some((option) => option.value === businessInterviewSchedulingForm.value.interviewType)) return
+
+  businessInterviewSchedulingForm.value = {
+    ...businessInterviewSchedulingForm.value,
+    interviewType: firstAllowedType,
+  }
+})
+
+watch(assessmentTemplateLibrary, () => {
+  persistAssessmentTemplateLibrary()
+}, { deep: true })
+
+watch(trainingTemplateLibrary, () => {
+  persistTrainingTemplateLibrary()
+}, { deep: true })
+
+watch([canViewTrainingTemplateBuilder, canViewTrainingAssignments], () => {
+  setTrainingTemplatesTab(trainingTemplatesTab.value)
+}, { immediate: true })
+
 watch(paymentStep, (step) => {
   if (step === 4) {
     startPaymentSuccessRedirect()
@@ -2083,24 +5187,20 @@ watch(paymentStep, (step) => {
   paymentSuccessRedirectSeconds.value = 5
 })
 
-watch(activeSubscriptionPlan, (plan) => {
-  if (plan !== 'premium' && activeSection.value !== 'subscriptions') {
-    activeSection.value = 'subscriptions'
-  }
-})
-
 watch(
-  [activeSubscriptionPlan, availablePremiumSectionIds],
-  ([plan, sectionIds]) => {
-    if (plan !== 'premium') return
+  availableSidebarSectionIds,
+  (sectionIds) => {
     if (!sectionIds.length) {
-      activeSection.value = 'subscriptions'
+      return
+    }
+
+    if (activeSection.value === 'subscriptions' || activeSection.value === 'profile') {
       return
     }
 
     if (!sectionIds.includes(activeSection.value)) {
       activeSection.value = sectionIds[0]
-      activeSidebarGroup.value = premiumSidebarGroups.value[0]?.id || 'dashboard'
+      activeSidebarGroup.value = sidebarGroups.value[0]?.id || 'dashboard'
     }
   },
   { immediate: true },
@@ -2114,6 +5214,9 @@ watch(
 )
 
 onBeforeUnmount(() => {
+  stopAuthUserProfileSync()
+  stopWorkspaceUserDirectorySync()
+  stopWorkspaceJobsSync()
   document.removeEventListener('click', closeProfileMenu)
   window.removeEventListener('message', handleMockPaymentMessage)
   window.removeEventListener('storage', handleBusinessSubscriptionStorageChange)
@@ -2149,9 +5252,21 @@ onBeforeUnmount(() => {
           <strong>{{ paymentToast.title }}</strong>
           <span>{{ paymentToast.message }}</span>
         </div>
-        <button type="button" class="business-toast__close" aria-label="Close notification" @click="closePaymentToast">
-          <i class="bi bi-x-lg" />
-        </button>
+        <div class="business-toast__actions">
+          <button
+            v-for="action in paymentToast.actions"
+            :key="`${action.label}-${action.variant}`"
+            type="button"
+            class="business-toast__action"
+            :class="`is-${action.variant}`"
+            @click="handlePaymentToastAction(action)"
+          >
+            {{ action.label }}
+          </button>
+          <button type="button" class="business-toast__close" aria-label="Close notification" @click="closePaymentToast">
+            <i class="bi bi-x-lg" />
+          </button>
+        </div>
       </div>
     </Transition>
 
@@ -2488,69 +5603,484 @@ onBeforeUnmount(() => {
               </button>
             </section>
 
-            <section v-else-if="activeSection === 'job-post'" class="business-job-post">
+            <section v-else-if="activeSection === 'job-posting'" class="business-job-post">
               <div class="business-job-post__lead">
                 <div class="business-job-post__copy">
-                  <p class="business-job-post__eyebrow">Hiring Workspace</p>
-                  <h2>Manage your job posts from one place</h2>
-                  <p>
-                    Your job posting tools now stay cleaner and anchored to the left, so creating,
-                    reviewing, and updating vacancies feels easier to scan.
-                  </p>
-                </div>
-                <button type="button" class="business-job-post__button">Create Job Post</button>
-              </div>
-
-              <div class="business-job-post__highlights">
-                <article
-                  v-for="item in jobPostHighlights"
-                  :key="item.label"
-                  class="business-job-post__highlight"
-                  :class="{ 'business-guide-target': isPremiumGuideTarget('job-post-unlimited') && item.value === 'Unlimited' }"
-                  :ref="item.value === 'Unlimited' ? setJobPostUnlimitedHighlightRef : undefined"
-                >
-                  <span>{{ item.label }}</span>
-                  <strong>{{ item.value }}</strong>
-                </article>
-              </div>
-
-              <div class="business-job-post__grid">
-                <article v-for="item in jobPostActions" :key="item.title" class="business-job-post__card">
-                  <div class="business-job-post__card-icon">
-                    <i :class="item.icon" aria-hidden="true" />
-                  </div>
-                  <div>
-                    <strong>{{ item.title }}</strong>
-                    <p>{{ item.copy }}</p>
-                  </div>
-                </article>
-
-                <article class="business-job-post__card business-job-post__card--tips">
-                  <div>
-                    <p class="business-job-post__tips-label">Posting Notes</p>
-                    <strong>Quick checklist before you publish</strong>
-                  </div>
-                  <ul class="business-job-post__tips-list">
-                    <li v-for="item in jobPostChecklist" :key="item">{{ item }}</li>
-                  </ul>
-                </article>
-              </div>
-            </section>
-
-            <section v-else-if="activeSection === 'user-management' || activeSection === 'create-employee'" class="business-applicants">
-              <div class="business-applicants__lead">
-                <div class="business-applicants__copy">
-                  <p class="business-applicants__eyebrow">{{ activeSection === 'create-employee' ? 'Employee Setup' : 'Candidate Workspace' }}</p>
-                  <h2>{{ activeSection === 'create-employee' ? 'Create employee records and keep team setup organized' : 'Review users faster and keep your shortlist organized' }}</h2>
+                  <p class="business-job-post__eyebrow">Recruitment</p>
+                  <h2>{{ jobPostingTab === 'create' ? (isEditingJobPost ? 'Edit job post' : 'Create a new job post') : 'Posted Jobs' }}</h2>
                   <p>
                     {{
-                      activeSection === 'create-employee'
-                        ? 'Prepare employee details, assign workspace access, and keep your team list organized without leaving the business dashboard.'
-                        : 'See incoming applicants, highlight strong matches, and track who is ready for the next hiring step without leaving the business dashboard.'
+                      jobPostingTab === 'create'
+                        ? isEditingJobPost
+                          ? 'Update the job details below, then save your changes to refresh the live posting.'
+                          : 'Fill in the job details below to prepare a complete posting draft for your recruitment team.'
+                        : 'Review, edit, close, reopen, or permanently delete the job posts saved in Firebase for this business workspace.'
                     }}
                   </p>
                 </div>
-                <button type="button" class="business-applicants__button">{{ activeSection === 'create-employee' ? 'Create Employee Now' : 'Open Full User List' }}</button>
+                <button
+                  v-if="canEditBusinessModule('job-posting')"
+                  type="button"
+                  class="business-job-post__button"
+                  @click="toggleJobPostingTab"
+                >
+                  {{ jobPostingTab === 'create' ? 'Posted Jobs' : 'Create Job Post' }}
+                </button>
+              </div>
+
+              <div v-if="jobPostingTab === 'create'" class="business-job-post__create">
+                <div class="business-job-post__shell">
+                  <form class="business-job-post__form-shell" @submit.prevent="saveJobPost">
+                    <fieldset class="business-job-post__fieldset" :disabled="!canEditBusinessModule('job-posting')">
+                      <div class="business-job-post__grid business-job-post__grid--two">
+                        <label class="business-job-post__field">
+                          <span>Job Title</span>
+                          <input
+                            v-model="jobPostingDraft.title"
+                            type="text"
+                            placeholder="Data Encoder"
+                          />
+                        </label>
+
+                        <label class="business-job-post__field">
+                          <span>Company Name</span>
+                          <input
+                            :value="jobPostingCompanyNameDisplay"
+                            type="text"
+                            readonly
+                            aria-readonly="true"
+                          />
+                        </label>
+                      </div>
+
+                      <label class="business-job-post__field">
+                        <span>Description</span>
+                        <textarea
+                          v-model="jobPostingDraft.description"
+                          rows="4"
+                          placeholder="Describe the role..."
+                        ></textarea>
+                      </label>
+
+                      <div class="business-job-post__grid business-job-post__grid--two">
+                        <label class="business-job-post__field">
+                          <span>Category</span>
+                          <input
+                            v-model="jobPostingDraft.category"
+                            type="text"
+                            placeholder="Enter job category"
+                          />
+                        </label>
+
+                        <label class="business-job-post__field">
+                          <span>Type</span>
+                          <select v-model="jobPostingDraft.type">
+                            <option value="">Select job type</option>
+                            <option v-for="type in JOB_POSTING_EMPLOYMENT_TYPES" :key="type" :value="type">
+                              {{ type }}
+                            </option>
+                          </select>
+                        </label>
+                      </div>
+
+                      <div class="business-job-post__grid business-job-post__grid--three">
+                        <label class="business-job-post__field">
+                          <span>Location</span>
+                          <input :value="jobPostingDraft.location" type="text" readonly aria-readonly="true" />
+                        </label>
+
+                        <label class="business-job-post__field">
+                          <span>Barangay (Dasmarinas)</span>
+                          <select v-model="jobPostingDraft.barangay">
+                            <option value="">Select barangay</option>
+                            <option v-for="barangay in JOB_POSTING_BARANGAYS" :key="barangay" :value="barangay">
+                              {{ barangay }}
+                            </option>
+                          </select>
+                        </label>
+
+                        <label class="business-job-post__field">
+                          <span>Vacancies</span>
+                          <input
+                            v-model="jobPostingDraft.vacancies"
+                            type="number"
+                            min="1"
+                            :max="JOB_POSTING_MAX_VACANCIES"
+                            placeholder="Enter number of vacancies"
+                          />
+                        </label>
+                      </div>
+
+                      <div class="business-job-post__grid business-job-post__grid--three">
+                        <label class="business-job-post__field">
+                          <span>Disability Type</span>
+                          <select
+                            :value="jobPostingDraft.disabilityType"
+                            @change="handleJobPostingFieldChange('disabilityType', $event.target.value)"
+                          >
+                            <option value="">Select general disability type</option>
+                            <option v-for="type in JOB_POSTING_DISABILITY_TYPES" :key="type" :value="type">
+                              {{ type }}
+                            </option>
+                          </select>
+                        </label>
+
+                        <label v-if="jobPostingDisabilityTypeNeedsSpecification" class="business-job-post__field">
+                          <span>Impairment Specification</span>
+                          <input
+                            v-model="jobPostingDraft.impairmentSpecification"
+                            type="text"
+                            :placeholder="getJobPostingImpairmentSpecificationPlaceholder(jobPostingDraft.disabilityType)"
+                          />
+                        </label>
+                        <div v-else class="business-job-post__field business-job-post__field--spacer" aria-hidden="true"></div>
+
+                        <label class="business-job-post__field">
+                          <span>Preferred Age</span>
+                          <input
+                            v-model="jobPostingDraft.preferredAgeRange"
+                            type="text"
+                            placeholder="Enter preferred age"
+                          />
+                        </label>
+
+                        <label class="business-job-post__field">
+                          <span>Language</span>
+                          <select v-model="jobPostingDraft.language">
+                            <option value="">Select language</option>
+                            <option v-for="language in JOB_POSTING_LANGUAGE_OPTIONS" :key="language" :value="language">
+                              {{ language }}
+                            </option>
+                          </select>
+                        </label>
+                      </div>
+
+                      <label class="business-job-post__field">
+                        <span>Salary Range</span>
+                        <div class="business-job-post__range">
+                          <input
+                            :value="jobPostingDraft.salaryRange"
+                            type="text"
+                            inputmode="text"
+                            placeholder="Example: PHP 15,000 - PHP 20,000"
+                            @input="handleJobPostingFieldChange('salaryRange', $event.target.value)"
+                          />
+                        </div>
+                      </label>
+
+                      <div class="business-job-post__grid business-job-post__grid--two">
+                        <label class="business-job-post__field">
+                          <span>Qualifications</span>
+                          <textarea
+                            v-model="jobPostingDraft.qualifications"
+                            rows="5"
+                            placeholder="Basic computer literacy&#10;Attention to detail"
+                          ></textarea>
+                        </label>
+
+                        <label class="business-job-post__field">
+                          <span>Responsibilities</span>
+                          <textarea
+                            v-model="jobPostingDraft.responsibilities"
+                            rows="5"
+                            placeholder="Encode and verify records&#10;Coordinate with admin team"
+                          ></textarea>
+                        </label>
+                      </div>
+
+                      <div class="business-job-post__actions">
+                        <button type="submit" class="business-job-post__save" :disabled="isSavingJobPost">
+                          {{
+                            isSavingJobPost
+                              ? isEditingJobPost
+                                ? 'Saving Changes...'
+                                : 'Publishing...'
+                              : isEditingJobPost
+                                ? 'Save Changes'
+                                : 'Post Job'
+                          }}
+                        </button>
+                        <button
+                          v-if="isEditingJobPost"
+                          type="button"
+                          class="business-job-post__secondary"
+                          :disabled="isSavingJobPost"
+                          @click="cancelJobPostEditing"
+                        >
+                          Cancel Edit
+                        </button>
+                      </div>
+                    </fieldset>
+                  </form>
+
+                  <aside class="business-job-post__live-preview" aria-label="Live job preview">
+                    <div class="business-job-post__preview-head">
+                      <span class="business-job-post__preview-status">{{ jobPostingPreviewStatusLabel }}</span>
+                      <span class="business-job-post__preview-date">
+                        <i class="bi bi-clock" aria-hidden="true" />
+                        {{ jobPostingCreatedPreview }}
+                      </span>
+                    </div>
+
+                    <div class="business-job-post__preview-main">
+                      <div class="business-job-post__preview-logo" aria-hidden="true">
+                        <img
+                          v-if="profileForm.avatar || businessAvatar"
+                          :src="profileForm.avatar || businessAvatar"
+                          alt=""
+                          class="business-job-post__preview-logo-image"
+                        />
+                        <template v-else>{{ businessInitials }}</template>
+                      </div>
+
+                      <div class="business-job-post__preview-copy-wrap">
+                        <h3>{{ jobPostingDraft.title.trim() || 'Job title preview' }}</h3>
+                        <p class="business-job-post__preview-company">
+                          <i class="bi bi-building" aria-hidden="true" />
+                          {{ jobPostingCompanyNameDisplay || 'Company name' }}
+                        </p>
+                        <div class="business-job-post__preview-rating" aria-label="Preview rating">
+                          <span class="business-job-post__preview-stars" aria-hidden="true">
+                            <i v-for="index in 5" :key="`job-post-star-${index}`" class="bi bi-star" />
+                          </span>
+                          <strong>0.0 / 5</strong>
+                          <span>(0 reviews)</span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div class="business-job-post__preview-meta">
+                      <span>
+                        <i class="bi bi-geo-alt" aria-hidden="true" />
+                        {{ jobPostingDraft.barangay ? `Dasmarinas City, ${jobPostingDraft.barangay}` : 'Select barangay' }}
+                      </span>
+                      <span>
+                        <i class="bi bi-briefcase" aria-hidden="true" />
+                        {{ jobPostingDraft.category.trim() || 'Select category' }}
+                      </span>
+                      <span>
+                        <i class="bi bi-clock" aria-hidden="true" />
+                        {{ jobPostingDraft.type || 'Select type' }}
+                      </span>
+                      <span>
+                        <i class="bi bi-people" aria-hidden="true" />
+                        {{ jobPostingDraft.vacancies ? `${jobPostingDraft.vacancies} Vacancies` : 'Select vacancies' }}
+                      </span>
+                    </div>
+
+                    <div class="business-job-post__preview-section">
+                      <h4>
+                        <i class="bi bi-file-text" aria-hidden="true" />
+                        Job Description
+                      </h4>
+                      <p>
+                        {{
+                          jobPostingDraft.description.trim()
+                            || 'Describe the role and what the applicant will do in this position.'
+                        }}
+                      </p>
+                    </div>
+
+                    <div class="business-job-post__preview-panel">
+                      <h4>
+                        <i class="bi bi-translate" aria-hidden="true" />
+                        Language and Age Preference
+                      </h4>
+                      <p>
+                        <strong>Languages:</strong>
+                        {{ ` ${jobPostingDraft.language || 'Select language'}` }}
+                      </p>
+                      <p>
+                        <strong>Preferred Age:</strong>
+                        {{ ` ${jobPostingDraft.preferredAgeRange || 'Enter preferred age'}` }}
+                      </p>
+                    </div>
+
+                    <div class="business-job-post__preview-grid">
+                      <div class="business-job-post__preview-section">
+                        <h4>
+                          <i class="bi bi-check2-circle" aria-hidden="true" />
+                          Qualifications
+                        </h4>
+                        <ul>
+                          <li
+                            v-for="(item, index) in (jobPostingQualificationsPreview.length
+                              ? jobPostingQualificationsPreview
+                              : ['Add qualifications to preview them here.'])"
+                            :key="`job-post-qualification-${index}`"
+                          >
+                            {{ item }}
+                          </li>
+                        </ul>
+                      </div>
+
+                      <div class="business-job-post__preview-section">
+                        <h4>
+                          <i class="bi bi-list-task" aria-hidden="true" />
+                          Responsibilities
+                        </h4>
+                        <ul>
+                          <li
+                            v-for="(item, index) in (jobPostingResponsibilitiesPreview.length
+                              ? jobPostingResponsibilitiesPreview
+                              : ['Add responsibilities to preview them here.'])"
+                            :key="`job-post-responsibility-${index}`"
+                          >
+                            {{ item }}
+                          </li>
+                        </ul>
+                      </div>
+                    </div>
+
+                    <div class="business-job-post__preview-summary">
+                      <div class="business-job-post__preview-summary-card">
+                        <span class="business-job-post__preview-summary-icon" aria-hidden="true">
+                          <i class="bi bi-cash-stack" />
+                        </span>
+                        <span>Salary Range</span>
+                        <strong>{{ jobPostingSalaryPreview }}</strong>
+                      </div>
+
+                      <div class="business-job-post__preview-summary-card">
+                        <span class="business-job-post__preview-summary-icon" aria-hidden="true">
+                          <i class="bi bi-universal-access-circle" />
+                        </span>
+                        <span>Suitable For</span>
+                        <strong>
+                          {{
+                            buildJobPostingDisabilityFitLabel(
+                              jobPostingDraft.disabilityType,
+                              jobPostingDisabilityTypeNeedsSpecification
+                                ? jobPostingDraft.impairmentSpecification
+                                : '',
+                            ) || 'Select disability type'
+                          }}
+                        </strong>
+                      </div>
+                    </div>
+                  </aside>
+                </div>
+              </div>
+
+              <div v-else class="business-job-post__posted-layout">
+                <div class="business-job-post__highlights">
+                  <article
+                    v-for="item in jobPostHighlights"
+                    :key="item.label"
+                    class="business-job-post__highlight"
+                    :class="{ 'business-guide-target': isPremiumGuideTarget('job-post-unlimited') && item.value === 'Unlimited' }"
+                    :ref="item.value === 'Unlimited' ? setJobPostUnlimitedHighlightRef : undefined"
+                  >
+                    <span>{{ item.label }}</span>
+                    <strong>{{ item.value }}</strong>
+                  </article>
+                </div>
+
+                <article class="business-job-post__panel business-job-post__panel--posted">
+                  <div class="business-job-post__panel-head">
+                    <div>
+                      <p class="business-job-post__tips-label">Posted Jobs</p>
+                      <strong>Manage active and closed job posts from your business workspace</strong>
+                    </div>
+                    <span class="business-job-post__panel-chip">{{ postedJobs.length }} total</span>
+                  </div>
+
+                  <div class="business-job-post__posted-list">
+                    <p v-if="isPostedJobsLoading" class="business-job-post__posted-empty">
+                      Loading posted jobs...
+                    </p>
+                    <p v-else-if="postedJobsSyncMessage" class="business-job-post__posted-empty">
+                      {{ postedJobsSyncMessage }}
+                    </p>
+                    <p v-else-if="!postedJobs.length" class="business-job-post__posted-empty">
+                      No job posts yet. Publish your first opening and it will appear here and on the landing page.
+                    </p>
+                    <article v-for="job in postedJobs" v-else :key="job.id" class="business-job-post__posted-row">
+                      <div class="business-job-post__posted-main">
+                        <div class="business-job-post__posted-top">
+                          <strong>{{ job.title }}</strong>
+                          <span class="business-job-post__status" :class="resolvePostedJobStatusClass(job.status)">{{ job.status }}</span>
+                        </div>
+                        <p>{{ job.category }} | {{ job.location }} | {{ job.workType }}</p>
+                        <small>{{ job.id }} | {{ job.updated }}</small>
+                      </div>
+
+                      <div class="business-job-post__posted-metric">
+                        <span>Vacancies</span>
+                        <strong>{{ job.vacancies }}</strong>
+                      </div>
+
+                      <div class="business-job-post__posted-side">
+                        <span>Salary</span>
+                        <strong>{{ job.salary }}</strong>
+                      </div>
+
+                      <div v-if="canEditBusinessModule('job-posting')" class="business-job-post__posted-actions">
+                        <div class="business-job-post__menu">
+                          <button
+                            type="button"
+                            class="business-job-post__menu-trigger"
+                            aria-label="Open job post actions"
+                            :disabled="Boolean(jobPostPendingAction.jobId)"
+                            @click="toggleJobPostActionMenu(job.id)"
+                          >
+                            <i class="bi bi-three-dots-vertical" aria-hidden="true" />
+                          </button>
+
+                          <div v-if="openJobPostActionMenuId === job.id" class="business-job-post__menu-panel">
+                            <button
+                              type="button"
+                              class="business-job-post__menu-action"
+                              :disabled="Boolean(jobPostPendingAction.jobId)"
+                              @click="startEditingJobPost(job.id)"
+                            >
+                              Edit
+                            </button>
+                            <button
+                              type="button"
+                              class="business-job-post__menu-action"
+                              :disabled="Boolean(jobPostPendingAction.jobId)"
+                              @click="updateJobPostStatus(job.id, String(job.status || '').trim().toLowerCase() === 'closed' ? 'open' : 'closed')"
+                            >
+                              {{
+                                isJobPostActionPending(job.id, String(job.status || '').trim().toLowerCase() === 'closed' ? 'open' : 'close')
+                                  ? String(job.status || '').trim().toLowerCase() === 'closed'
+                                    ? 'Opening...'
+                                    : 'Closing...'
+                                  : String(job.status || '').trim().toLowerCase() === 'closed'
+                                    ? 'Open'
+                                    : 'Close'
+                              }}
+                            </button>
+                            <button
+                              type="button"
+                              class="business-job-post__menu-action is-danger"
+                              :disabled="Boolean(jobPostPendingAction.jobId)"
+                              @click="permanentlyDeleteJobPost(job.id)"
+                            >
+                              {{ isJobPostActionPending(job.id, 'delete') ? 'Deleting...' : 'Delete' }}
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    </article>
+                  </div>
+                </article>
+
+              </div>
+            </section>
+
+            <section v-else-if="activeSection === 'applicant-management'" class="business-applicants">
+              <div class="business-applicants__lead">
+                <div class="business-applicants__copy">
+                  <p class="business-applicants__eyebrow">Recruitment Pipeline</p>
+                  <h2>Manage applicants and keep your shortlist organized</h2>
+                  <p>
+                    See incoming applicants, highlight strong matches, and track who is ready for the
+                    next hiring step without leaving the business dashboard.
+                  </p>
+                </div>
+                <button type="button" class="business-applicants__button">Open Applicant List</button>
               </div>
 
               <div class="business-applicants__highlights">
@@ -2605,138 +6135,625 @@ onBeforeUnmount(() => {
               </div>
             </section>
 
-            <section
-              v-else-if="activeSection === 'permission-rules' || activeSection === 'role-access' || activeSection === 'attendance-monitoring' || activeSection === 'attendance-reports' || activeSection === 'assessment'"
-              class="business-results"
-            >
-              <article v-for="item in currentSection.cards" :key="item.title" class="business-results__card">
-                <h3>{{ item.title }}</h3>
-                <p>{{ item.copy }}</p>
-              </article>
-            </section>
+            <section v-else-if="activeSection === 'create-user' || activeSection === 'add-employee'" class="business-user-management">
+              <div class="business-user-management__lead">
+                <div class="business-user-management__copy">
+                  <p class="business-user-management__eyebrow">User Management</p>
+                  <h2>{{ currentUserManagementPage.title }}</h2>
+                  <p>{{ currentUserManagementPage.description }}</p>
+                </div>
+                <div class="business-user-management__lead-meta">
+                  <span class="business-user-management__panel-chip">
+                    {{
+                      isWorkspaceUserDirectoryLoading
+                        ? 'Syncing workspace users...'
+                        : activeSection === 'create-user'
+                          ? `${workspaceUserDirectory.length} workspace logins`
+                          : `${workspaceUserDirectory.length} users ready to link`
+                    }}
+                  </span>
+                  <span class="business-user-management__panel-chip">
+                    {{ activeSection === 'create-user' ? `${permissionRoles.length} roles available` : `${employeeDirectory.length} employee profiles` }}
+                  </span>
+                </div>
+              </div>
+              <p v-if="workspaceUserDirectorySyncMessage" class="business-user-management__notice">
+                {{ workspaceUserDirectorySyncMessage }}
+              </p>
 
-            <section v-else-if="activeSection === 'training-templates'" class="business-template-builder">
-              <div class="business-template-builder__editor">
-                <div class="business-template-builder__hero">
+              <article v-if="activeSection === 'create-user'" class="business-user-management__panel business-user-management__panel--form">
+                <div class="business-user-management__panel-head">
                   <div>
-                    <p class="business-template-builder__eyebrow">Template Builder</p>
-                    <h2>Build your training assessment like a form flow</h2>
-                    <p>Arrange blocks on the left and watch the live preview update on the right, similar to a Google Form style setup.</p>
+                    <p class="business-user-management__panel-label">Create User</p>
+                    <h3>Create a workspace login for your team</h3>
                   </div>
-                  <button type="button" class="business-template-builder__publish">
-                    Save Template
-                  </button>
+                  <span class="business-user-management__panel-chip">{{ permissionRoles.length }} roles available</span>
                 </div>
 
-                <article class="business-template-builder__card business-template-builder__card--header">
-                  <label class="business-template-builder__field">
-                    <span>Template Title</span>
-                    <input v-model="trainingTemplateDraft.title" type="text" placeholder="Enter template title" />
-                  </label>
-                  <label class="business-template-builder__field">
-                    <span>Description</span>
-                    <textarea v-model="trainingTemplateDraft.description" rows="3" placeholder="Describe what this assessment is for" />
-                  </label>
-                </article>
+                <fieldset class="business-user-management__fieldset" :disabled="!canEditBusinessModule('create-user') || isCreatingWorkspaceUser">
+                  <div class="business-user-management__grid business-user-management__grid--two">
+                    <label class="business-user-management__field">
+                      <span>Full Name</span>
+                      <input v-model="userAccountDraft.fullName" type="text" placeholder="Enter full name" />
+                    </label>
 
-                <article class="business-template-builder__card business-template-builder__toolbar">
-                  <div class="business-template-builder__toolbar-copy">
-                    <strong>Add Template Block</strong>
-                    <span>Select a question type, then insert it into the assessment flow.</span>
-                  </div>
-                  <div class="business-template-builder__toolbar-actions">
-                    <label class="business-template-builder__select-wrap">
-                      <span>Question type</span>
-                      <select v-model="selectedTrainingQuestionType">
-                        <option v-for="type in trainingQuestionTypeOptions" :key="type.value" :value="type.value">
-                          {{ type.label }}
+                    <label class="business-user-management__field">
+                      <span>Email Address</span>
+                      <input v-model="userAccountDraft.gmail" type="email" placeholder="name@company.com" />
+                    </label>
+
+                    <label class="business-user-management__field">
+                      <span>Temporary Password</span>
+                      <input v-model="userAccountDraft.temporaryPassword" type="text" placeholder="Enter temporary password" />
+                    </label>
+
+                    <label class="business-user-management__field">
+                      <span>Assign Role</span>
+                      <select v-model="userAccountDraft.roleId">
+                        <option value="">Select a role from Permissions</option>
+                        <option v-for="role in permissionRoleOptionsForUsers" :key="role.id" :value="role.id">
+                          {{ role.name }}
                         </option>
                       </select>
                     </label>
-                    <button type="button" class="business-template-builder__add" @click="addTrainingTemplateQuestion">
-                      <i class="bi bi-plus-lg" aria-hidden="true" />
-                      Add question
+                  </div>
+
+                  <div v-if="selectedUserAccountRole" class="business-user-management__inline-meta">
+                    <span class="business-user-management__panel-chip">{{ selectedUserAccountRole.name }}</span>
+                    <span class="business-user-management__panel-chip">{{ selectedUserAccountRoleSummary }}</span>
+                    <span class="business-user-management__panel-chip">{{ selectedUserAccountRoleModules }}</span>
+                  </div>
+
+                  <div class="business-user-management__actions">
+                    <button type="button" class="business-user-management__primary" @click="saveWorkspaceUserAccount">
+                      {{ isCreatingWorkspaceUser ? 'Creating Account...' : 'Create User' }}
                     </button>
                   </div>
-                </article>
+                </fieldset>
+              </article>
 
-                <TransitionGroup name="business-template-question" tag="div" class="business-template-builder__questions">
-                  <article
-                    v-for="(question, index) in trainingTemplateDraft.questions"
-                    :key="question.id"
-                    class="business-template-builder__card business-template-builder__question"
-                  >
-                    <div class="business-template-builder__question-top">
-                      <div class="business-template-builder__question-meta">
-                        <span class="business-template-builder__question-order">Question {{ index + 1 }}</span>
-                        <span class="business-template-builder__question-type">
-                          <i :class="resolveTrainingQuestionTypeMeta(question.type).icon" aria-hidden="true" />
-                          {{ resolveTrainingQuestionTypeMeta(question.type).label }}
-                        </span>
+              <article v-else class="business-user-management__panel business-user-management__panel--form">
+                <div class="business-user-management__panel-head">
+                  <div>
+                    <p class="business-user-management__panel-label">Add Employee</p>
+                    <h3>Link a created user to an employee profile</h3>
+                  </div>
+                  <span class="business-user-management__panel-chip">{{ employeeDirectory.length }} employee profiles</span>
+                </div>
+
+                <fieldset class="business-user-management__fieldset" :disabled="!canEditBusinessModule('add-employee') || isWorkspaceUserDirectoryLoading">
+                  <div class="business-user-management__grid business-user-management__grid--two">
+                    <label class="business-user-management__field">
+                      <span>Created User Account</span>
+                      <select v-model="employeeDraft.linkedUserId">
+                        <option value="">{{ isWorkspaceUserDirectoryLoading ? 'Loading workspace users...' : 'Select a created user' }}</option>
+                        <option v-for="user in availableEmployeeLinkOptions" :key="user.id" :value="user.id">
+                          {{ user.name }} - {{ user.gmail }}
+                        </option>
+                      </select>
+                    </label>
+
+                    <label class="business-user-management__field">
+                      <span>Assigned Role</span>
+                      <input :value="selectedEmployeeLinkedUser ? getWorkspaceUserRoleName(selectedEmployeeLinkedUser) : ''" type="text" placeholder="Role auto-fills from the created user" readonly />
+                    </label>
+
+                    <label class="business-user-management__field">
+                      <span>Full Name</span>
+                      <input v-model="employeeDraft.fullName" type="text" placeholder="Full name auto-fills from the created user" readonly />
+                    </label>
+
+                    <label class="business-user-management__field">
+                      <span>Email Address</span>
+                      <input v-model="employeeDraft.workEmail" type="email" placeholder="Email auto-fills from the created user" readonly />
+                    </label>
+
+                    <label class="business-user-management__field">
+                      <span>Employment Type</span>
+                      <select v-model="employeeDraft.employmentType">
+                        <option value="">Select employment type</option>
+                        <option v-for="type in employeeEmploymentTypeOptions" :key="type" :value="type">
+                          {{ type }}
+                        </option>
+                      </select>
+                    </label>
+
+                    <label class="business-user-management__field">
+                      <span>Phone Number</span>
+                      <input v-model="employeeDraft.phoneNumber" type="text" placeholder="09XX XXX XXXX" />
+                    </label>
+
+                    <label class="business-user-management__field">
+                      <span>Start Date</span>
+                      <input v-model="employeeDraft.startDate" type="date" />
+                    </label>
+
+                    <label class="business-user-management__field">
+                      <span>Employee Status</span>
+                      <select v-model="employeeDraft.status">
+                        <option v-for="status in employeeStatusOptions" :key="status" :value="status">
+                          {{ status }}
+                        </option>
+                      </select>
+                    </label>
+                  </div>
+
+                  <div v-if="selectedEmployeeRole" class="business-user-management__inline-meta">
+                    <span class="business-user-management__panel-chip">{{ selectedEmployeeRole.name }}</span>
+                    <span class="business-user-management__panel-chip">{{ selectedEmployeeRoleSummary }}</span>
+                    <span class="business-user-management__panel-chip">{{ selectedEmployeeRoleModules }}</span>
+                  </div>
+
+                  <div class="business-user-management__actions">
+                    <button type="button" class="business-user-management__primary" @click="saveStaticEmployee">
+                      Add Employee
+                    </button>
+                  </div>
+                </fieldset>
+
+                <div class="business-user-management__table-wrap">
+                  <table class="business-user-management__table">
+                    <thead>
+                      <tr>
+                        <th>Employee ID</th>
+                        <th>Linked User</th>
+                        <th>Role</th>
+                        <th>Gmail</th>
+                        <th>Employment Type</th>
+                        <th>Status</th>
+                        <th>Start Date</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr v-for="employee in employeeDirectory" :key="employee.id">
+                        <td><strong>{{ employee.id }}</strong></td>
+                        <td>
+                          <div class="business-user-management__meta">
+                            <strong>{{ employee.name }}</strong>
+                            <small>{{ employee.linkedUserId }}</small>
+                          </div>
+                        </td>
+                        <td>
+                          <div class="business-user-management__meta">
+                            <strong>{{ getEmployeeRoleName(employee) }}</strong>
+                            <small>{{ getEmployeeRoleAccessSummary(employee) }}</small>
+                          </div>
+                        </td>
+                        <td>{{ employee.workEmail }}</td>
+                        <td>{{ employee.employmentType || 'Not set' }}</td>
+                        <td>
+                          <span class="business-user-management__status" :class="resolveEmployeeStatusClass(employee.status)">
+                            {{ employee.status }}
+                          </span>
+                        </td>
+                        <td>{{ employee.startDate || 'Not set' }}</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              </article>
+            </section>
+
+            <section
+              v-else-if="activeSection === 'permissions'"
+              class="business-permissions"
+            >
+              <div class="business-permissions__hero">
+                <div class="business-permissions__hero-copy">
+                  <p class="business-permissions__eyebrow">Permissions</p>
+                  <h2>Role and module access matrix</h2>
+                  <p>Configure roles in a cleaner admin-style workspace. View makes a module visible in the sidebar, Edit unlocks changes inside it, and Full Access grants everything in that module.</p>
+                </div>
+                <div class="business-permissions__hero-stats">
+                  <span class="business-permissions__hero-chip">{{ permissionRoles.length }} roles</span>
+                  <span class="business-permissions__hero-chip">{{ selectedPermissionEnabledModuleCount }} modules visible</span>
+                  <span class="business-permissions__hero-chip">{{ selectedPermissionFullAccessCount }} full access</span>
+                </div>
+              </div>
+
+              <div class="business-permissions__layout">
+                <div class="business-permissions__panel business-permissions__panel--editor">
+                  <div class="business-permissions__panel-head">
+                    <div>
+                      <p class="business-permissions__panel-label">Module Access</p>
+                      <h3>{{ selectedPermissionRole?.name || 'Select a role' }}</h3>
+                      <p v-if="selectedPermissionRole" class="business-permissions__role-meta">
+                        {{ formatPermissionRoleAccessSummary(selectedPermissionRole) }}
+                        <span aria-hidden="true">•</span>
+                        {{ selectedPermissionAssignedUsersCount }}
+                        {{ selectedPermissionAssignedUsersCount === 1 ? 'assigned user' : 'assigned users' }}
+                      </p>
+                    </div>
+                    <div class="business-permissions__panel-tools">
+                      <p
+                        class="business-permissions__save-state"
+                        :class="{ 'is-unsaved': permissionRolesHasUnsavedChanges || isSavingPermissionRoles }"
+                      >
+                        {{ isSavingPermissionRoles ? 'Saving to Firebase' : permissionRolesHasUnsavedChanges ? 'Unsaved changes' : 'Saved to workspace' }}
+                      </p>
+                      <span
+                        v-if="selectedPermissionRole"
+                        class="business-permissions__role-tag"
+                        :style="{ '--role-color': selectedPermissionRole.color }"
+                      >
+                        {{ selectedPermissionRole.name }}
+                      </span>
+                      <div class="business-permissions__panel-actions">
+                        <button
+                          type="button"
+                          class="business-permissions__secondary business-permissions__mode-button"
+                          :class="{ 'is-active': isPermissionRoleEditMode }"
+                          @click="togglePermissionRoleEditMode"
+                        >
+                          Edit
+                        </button>
                       </div>
-                      <button type="button" class="business-template-builder__remove" @click="removeTrainingTemplateQuestion(question.id)">
-                        Remove
+                    </div>
+                  </div>
+
+                  <div class="business-permissions__controls">
+                    <div class="business-permissions__control-grid">
+                      <label class="business-permissions__field business-permissions__field--stacked">
+                        <span>{{ isPermissionRoleEditMode ? 'Search Existing Role' : 'Create New Role' }}</span>
+                        <div class="business-permissions__inline-action business-permissions__inline-action--compact">
+                          <template v-if="isPermissionRoleEditMode">
+                            <input
+                              :value="permissionRoleLookupValue"
+                              list="business-permissions-role-options"
+                              type="text"
+                              placeholder="Search or select an existing role"
+                              @input="handlePermissionRoleLookupInput"
+                              @change="applyPermissionRoleLookupSelection"
+                              @keydown.enter.prevent="applyPermissionRoleLookupSelection"
+                            />
+                            <datalist id="business-permissions-role-options">
+                              <option
+                                v-for="role in permissionRoles"
+                                :key="role.id"
+                                :value="role.name"
+                              />
+                            </datalist>
+                            <button
+                              type="button"
+                              class="business-permissions__danger business-permissions__action-delete"
+                              :disabled="!canEditBusinessModule('permissions') || !selectedPermissionRole"
+                              @click="removeSelectedPermissionRole"
+                            >
+                              Delete Role
+                            </button>
+                          </template>
+                          <template v-else>
+                            <input
+                              v-model="permissionRoleDraftName"
+                              type="text"
+                              placeholder="e.g. Recruitment Lead"
+                              :disabled="!canEditBusinessModule('permissions')"
+                              @keydown.enter.prevent="createPermissionRole"
+                            />
+                            <button
+                              type="button"
+                              class="business-permissions__inline-button"
+                              :disabled="!canEditBusinessModule('permissions') || !String(permissionRoleDraftName || '').trim()"
+                              @click="createPermissionRole"
+                            >
+                              Create Role
+                            </button>
+                          </template>
+                          <button
+                            type="button"
+                            class="business-permissions__primary business-permissions__action-save"
+                            :class="{ 'is-saved': !permissionRolesHasUnsavedChanges && !isSavingPermissionRoles }"
+                            :disabled="!canEditBusinessModule('permissions') || !permissionRolesHasUnsavedChanges || isSavingPermissionRoles"
+                            @click="savePermissionRoles"
+                          >
+                            {{ isSavingPermissionRoles ? 'Saving...' : permissionRolesHasUnsavedChanges ? 'Save Permissions' : 'Saved' }}
+                          </button>
+                        </div>
+                      </label>
+                    </div>
+                  </div>
+
+                  <p class="business-permissions__intro-copy">
+                    {{ isPermissionRoleEditMode
+                      ? 'Select an existing role, then use the access matrix below to update which modules appear in the sidebar and what that role can do.'
+                      : 'Create a role first, then use the access matrix below to assign which modules appear in the sidebar and what that role can do.' }}
+                  </p>
+
+                  <div v-if="selectedPermissionRole" class="business-permissions__table-wrap business-permissions__table-wrap--matrix">
+                    <table class="business-permissions__table business-permissions__table--matrix">
+                      <thead>
+                        <tr>
+                          <th>Section</th>
+                          <th>Module</th>
+                          <th>View</th>
+                          <th>Edit</th>
+                          <th>Full Access</th>
+                          <th>Status</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <template v-for="section in permissionModuleSections" :key="section.id">
+                          <tr
+                            v-for="module in getPermissionModulesForSection(section.id)"
+                            :key="module.id"
+                            class="business-permissions__table-row"
+                            :class="{ 'is-muted': !module.permissions.view }"
+                          >
+                            <td>
+                              <span class="business-permissions__section-chip">
+                                <i :class="section.icon" aria-hidden="true" />
+                                {{ section.label }}
+                              </span>
+                            </td>
+                            <td>
+                              <div class="business-permissions__module-copy">
+                                <strong>{{ module.label }}</strong>
+                                <p>{{ module.description }}</p>
+                              </div>
+                            </td>
+                            <td>
+                              <label class="business-permissions__switch" :aria-label="`Toggle view access for ${module.label}`">
+                                <input
+                                  type="checkbox"
+                                  class="business-permissions__switch-input"
+                                  :checked="module.permissions.view"
+                                  :disabled="!canEditBusinessModule('permissions')"
+                                  @change="updatePermissionModuleAction(module.id, 'view', $event.target.checked)"
+                                />
+                                <span class="business-permissions__switch-track" aria-hidden="true">
+                                  <span class="business-permissions__switch-thumb" />
+                                </span>
+                              </label>
+                            </td>
+                            <td>
+                              <label class="business-permissions__switch" :aria-label="`Toggle edit access for ${module.label}`">
+                                <input
+                                  type="checkbox"
+                                  class="business-permissions__switch-input"
+                                  :checked="module.permissions.edit"
+                                  :disabled="!canEditBusinessModule('permissions')"
+                                  @change="updatePermissionModuleAction(module.id, 'edit', $event.target.checked)"
+                                />
+                                <span class="business-permissions__switch-track" aria-hidden="true">
+                                  <span class="business-permissions__switch-thumb" />
+                                </span>
+                              </label>
+                            </td>
+                            <td>
+                              <label class="business-permissions__switch" :aria-label="`Toggle full access for ${module.label}`">
+                                <input
+                                  type="checkbox"
+                                  class="business-permissions__switch-input"
+                                  :checked="isPermissionModuleFullAccess(module)"
+                                  :disabled="!canEditBusinessModule('permissions')"
+                                  @change="updatePermissionModuleFullAccess(module.id, $event.target.checked)"
+                                />
+                                <span class="business-permissions__switch-track" aria-hidden="true">
+                                  <span class="business-permissions__switch-thumb" />
+                                </span>
+                              </label>
+                            </td>
+                            <td>
+                              <span
+                                class="business-permissions__status-pill"
+                                :class="{
+                                  'is-hidden': !module.permissions.view,
+                                  'is-full': isPermissionModuleFullAccess(module),
+                                }"
+                              >
+                                {{ formatPermissionAccessLabel(module) }}
+                              </span>
+                            </td>
+                          </tr>
+                        </template>
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <section v-else-if="activeSection === 'assessment-management'" class="business-assessment-management">
+              <div class="business-assessment-management__tabs" role="tablist" aria-label="Assessment management views">
+                <button
+                  type="button"
+                  class="business-assessment-management__tab"
+                  :class="{ 'is-active': assessmentManagementTab === 'builder' }"
+                  @click="assessmentManagementTab = 'builder'"
+                >
+                  Create Template
+                </button>
+                <button
+                  type="button"
+                  class="business-assessment-management__tab"
+                  :class="{ 'is-active': assessmentManagementTab === 'assignments' }"
+                  @click="assessmentManagementTab = 'assignments'"
+                >
+                  Assign Assessment
+                </button>
+              </div>
+
+              <div v-if="assessmentManagementTab === 'builder'" class="business-template-builder">
+                <div class="business-template-builder__editor">
+                <fieldset class="business-template-builder__fieldset" :disabled="!canEditBusinessModule('assessment-management')">
+                  <div class="business-assessment-builder__bar">
+                    <label class="business-template-builder__select-wrap business-assessment-builder__picker">
+                      <span>{{ editingAssessmentTemplateId ? 'Editing Template' : 'Open Template' }}</span>
+                      <select :value="editingAssessmentTemplateId" @change="handleAssessmentTemplateSelection($event.target.value)">
+                        <option value="">New template</option>
+                        <option v-for="template in assessmentTemplateLibrary" :key="template.id" :value="template.id">
+                          {{ template.title || 'Untitled template' }} | {{ template.questions.length }} questions
+                        </option>
+                      </select>
+                    </label>
+                    <div class="business-assessment-builder__bar-status">
+                      <span>{{ assessmentTemplateLibrary.length }} saved</span>
+                      <small v-if="editingAssessmentTemplateId">
+                        Updated {{ formatAssessmentTemplateUpdatedAt(assessmentTemplateLibrary.find((template) => template.id === editingAssessmentTemplateId)?.updatedAt) }}
+                      </small>
+                    </div>
+                    <div class="business-template-builder__hero-actions">
+                      <button
+                        type="button"
+                        class="business-template-builder__publish business-template-builder__publish--secondary"
+                        @click="startNewAssessmentTemplate"
+                      >
+                        New
+                      </button>
+                      <button type="button" class="business-template-builder__publish" @click="saveAssessmentTemplate">
+                        {{ editingAssessmentTemplateId ? 'Update' : 'Save' }}
+                      </button>
+                    </div>
+                  </div>
+
+                  <article class="business-template-builder__card business-assessment-builder__workspace">
+                    <label class="business-template-builder__field">
+                      <span>Template Title</span>
+                      <input v-model="assessmentTemplateDraft.title" type="text" placeholder="Frontend developer technical screen" />
+                    </label>
+
+                    <label class="business-template-builder__field">
+                      <span>Description</span>
+                      <textarea
+                        v-model="assessmentTemplateDraft.description"
+                        rows="3"
+                        placeholder="Explain what this technical assessment measures and when it should be sent."
+                      />
+                    </label>
+
+                    <label class="business-template-builder__field">
+                      <span>Instructions for Candidates</span>
+                      <textarea
+                        v-model="assessmentTemplateDraft.instructions"
+                        rows="4"
+                        placeholder="Add directions, scoring reminders, allowed tools, or submission rules for the candidate."
+                      />
+                    </label>
+
+                    <div class="business-assessment-builder__toolbar">
+                      <label class="business-template-builder__select-wrap">
+                        <span>Question type</span>
+                        <select v-model="selectedAssessmentQuestionType">
+                          <option v-for="type in trainingQuestionTypeOptions" :key="type.value" :value="type.value">
+                            {{ type.label }}
+                          </option>
+                        </select>
+                      </label>
+                      <button type="button" class="business-template-builder__add" @click="addAssessmentTemplateQuestion">
+                        <i class="bi bi-plus-lg" aria-hidden="true" />
+                        Add question
                       </button>
                     </div>
 
-                    <label class="business-template-builder__field">
-                      <span>Question</span>
-                      <input v-model="question.label" type="text" placeholder="Enter question title" />
-                    </label>
-
-                    <label class="business-template-builder__field">
-                      <span>Helper text</span>
-                      <input v-model="question.helpText" type="text" placeholder="Optional helper copy" />
-                    </label>
-
-                    <div
-                      v-if="question.type === 'multiple-choice' || question.type === 'checkboxes'"
-                      class="business-template-builder__options"
-                    >
-                      <span>Answer options</span>
-                      <div
-                        v-for="(option, optionIndex) in question.options"
-                        :key="`${question.id}-option-${optionIndex}`"
-                        class="business-template-builder__option-row"
+                    <TransitionGroup name="business-template-question" tag="div" class="business-template-builder__questions">
+                      <article
+                        v-for="(question, index) in assessmentTemplateDraft.questions"
+                        :key="question.id"
+                        class="business-template-builder__card business-template-builder__question"
                       >
-                        <i :class="question.type === 'multiple-choice' ? 'bi bi-circle' : 'bi bi-square'" aria-hidden="true" />
-                        <input v-model="question.options[optionIndex]" type="text" :placeholder="`Option ${optionIndex + 1}`" />
-                      </div>
-                    </div>
+                        <div class="business-template-builder__question-top">
+                          <div class="business-template-builder__question-meta">
+                            <span class="business-template-builder__question-order">Question {{ index + 1 }}</span>
+                            <span class="business-template-builder__question-type">
+                              <i :class="resolveTrainingQuestionTypeMeta(question.type).icon" aria-hidden="true" />
+                              {{ resolveTrainingQuestionTypeMeta(question.type).label }}
+                            </span>
+                          </div>
+                          <button type="button" class="business-template-builder__remove" @click="removeAssessmentTemplateQuestion(question.id)">
+                            Remove
+                          </button>
+                        </div>
 
-                    <div v-else-if="question.type === 'rating'" class="business-template-builder__scale">
-                      <span>Scale preview</span>
-                      <div class="business-template-builder__scale-points">
-                        <span v-for="point in question.options" :key="`${question.id}-${point}`">{{ point }}</span>
-                      </div>
-                    </div>
+                        <label class="business-template-builder__field">
+                          <span>Question</span>
+                          <input v-model="question.label" type="text" placeholder="Enter question title" />
+                        </label>
 
-                    <label class="business-template-builder__toggle">
-                      <input v-model="question.required" type="checkbox" />
-                      <span>Required question</span>
-                    </label>
+                        <label class="business-template-builder__field">
+                          <span>Helper text</span>
+                          <input v-model="question.helpText" type="text" placeholder="Optional helper copy" />
+                        </label>
+
+                        <div
+                          v-if="question.type === 'multiple-choice' || question.type === 'checkboxes'"
+                          class="business-template-builder__options"
+                        >
+                          <div class="business-template-builder__option-actions">
+                            <span>Answer options</span>
+                            <button type="button" class="business-template-builder__option-add" @click="addAssessmentTemplateOption(question.id)">
+                              Add option
+                            </button>
+                          </div>
+                          <div
+                            v-for="(option, optionIndex) in question.options"
+                            :key="`${question.id}-option-${optionIndex}`"
+                            class="business-template-builder__option-row"
+                          >
+                            <label
+                              v-if="question.type === 'multiple-choice'"
+                              class="business-template-builder__answer-marker"
+                              :aria-label="`Mark option ${optionIndex + 1} as the correct answer`"
+                            >
+                              <input
+                                type="radio"
+                                :name="`${question.id}-correct-answer`"
+                                :checked="question.correctOptionIndex === optionIndex"
+                                @change="setAssessmentTemplateCorrectOption(question.id, optionIndex)"
+                              />
+                            </label>
+                            <i v-else class="bi bi-square" aria-hidden="true" />
+                            <input v-model="question.options[optionIndex]" type="text" :placeholder="`Option ${optionIndex + 1}`" />
+                            <button
+                              type="button"
+                              class="business-template-builder__option-remove"
+                              @click="removeAssessmentTemplateOption(question.id, optionIndex)"
+                            >
+                              Remove
+                            </button>
+                          </div>
+                        </div>
+
+                        <div v-else-if="question.type === 'rating'" class="business-template-builder__scale">
+                          <span>Scale preview</span>
+                          <div class="business-template-builder__scale-points">
+                            <span v-for="point in question.options" :key="`${question.id}-${point}`">{{ point }}</span>
+                          </div>
+                        </div>
+
+                        <label class="business-template-builder__toggle">
+                          <input v-model="question.required" type="checkbox" />
+                          <span>Required question</span>
+                        </label>
+                      </article>
+                    </TransitionGroup>
                   </article>
-                </TransitionGroup>
+                </fieldset>
               </div>
 
               <aside class="business-template-preview">
                 <div class="business-template-preview__shell">
                   <div class="business-template-preview__topbar">
                     <span class="business-template-preview__badge">Live Preview</span>
-                    <strong>Test Assessment</strong>
+                    <strong>Assessment Preview</strong>
                   </div>
                   <article class="business-template-preview__form">
                     <div class="business-template-preview__header">
-                      <h3 :class="{ 'business-template-preview__placeholder': !trainingTemplateDraft.title }">
-                        {{ trainingTemplateDraft.title || 'Untitled assessment' }}
+                      <h3 :class="{ 'business-template-preview__placeholder': !assessmentTemplateDraft.title }">
+                        {{ assessmentTemplateDraft.title || 'Untitled assessment template' }}
                       </h3>
-                      <p :class="{ 'business-template-preview__placeholder': !trainingTemplateDraft.description }">
-                        {{ trainingTemplateDraft.description || 'Add a short description so applicants know what this assessment is for.' }}
+                      <p :class="{ 'business-template-preview__placeholder': !assessmentTemplateDraft.description }">
+                        {{ assessmentTemplateDraft.description || 'Add a short description so candidates know what this technical assessment covers.' }}
+                      </p>
+                      <p
+                        class="business-assessment-builder__preview-note"
+                        :class="{ 'business-template-preview__placeholder': !assessmentTemplateDraft.instructions }"
+                      >
+                        {{ assessmentTemplateDraft.instructions || 'Add assessment instructions so candidates know how to answer or what tools they can use.' }}
                       </p>
                     </div>
 
                     <article
-                      v-for="(question, index) in trainingTemplateDraft.questions"
+                      v-for="(question, index) in assessmentTemplateDraft.questions"
                       :key="`${question.id}-preview`"
                       class="business-template-preview__question"
                     >
@@ -2775,7 +6792,12 @@ onBeforeUnmount(() => {
                           :key="`${question.id}-choice-${optionIndex}`"
                           class="business-template-preview__choice"
                         >
-                          <input :type="question.type === 'multiple-choice' ? 'radio' : 'checkbox'" :name="question.id" disabled />
+                          <input
+                            :type="question.type === 'multiple-choice' ? 'radio' : 'checkbox'"
+                            :name="question.id"
+                            :checked="question.type === 'multiple-choice' && question.correctOptionIndex === optionIndex"
+                            disabled
+                          />
                           <span :class="{ 'business-template-preview__placeholder': !option }">
                             {{ option || `Option ${optionIndex + 1}` }}
                           </span>
@@ -2789,11 +6811,803 @@ onBeforeUnmount(() => {
                     </article>
 
                     <div class="business-template-preview__footer">
-                      <button type="button" disabled>Submit Assessment</button>
+                      <button type="button" disabled>Start Assessment</button>
                     </div>
                   </article>
                 </div>
               </aside>
+              </div>
+
+              <div v-else class="business-assign-templates">
+                <div class="business-assign-templates__header">
+                  <div>
+                    <p class="business-assign-templates__eyebrow">Assessment Assignment</p>
+                    <h2>Assign assessment templates to approved applicants</h2>
+                    <p>Use the approved applicants table below to choose which assessment template each applicant should receive.</p>
+                  </div>
+                  <div class="business-assign-templates__summary">
+                    <span>{{ approvedApplicantTemplateAssignments.length }} approved applicants</span>
+                    <span>{{ assignedApplicantTemplateRows.length }} templates assigned</span>
+                  </div>
+                </div>
+
+                <div class="business-assign-templates__tabs">
+                  <button
+                    type="button"
+                    class="business-assign-templates__tab"
+                    :class="{ 'is-active': assessmentAssignmentTab === 'approved-applicants' }"
+                    @click="assessmentAssignmentTab = 'approved-applicants'"
+                  >
+                    Approved Applicants
+                  </button>
+                  <button
+                    type="button"
+                    class="business-assign-templates__tab"
+                    :class="{ 'is-active': assessmentAssignmentTab === 'assigned-templates' }"
+                    @click="assessmentAssignmentTab = 'assigned-templates'"
+                  >
+                    Assigned Templates
+                  </button>
+                </div>
+
+                <article v-if="assessmentAssignmentTab === 'approved-applicants'" class="business-assign-templates__panel">
+                  <div class="business-assign-templates__table-wrap">
+                    <table class="business-assign-templates__table">
+                      <thead>
+                        <tr>
+                          <th>Applicant</th>
+                          <th>Applied Role</th>
+                          <th>Approved</th>
+                          <th>Score</th>
+                          <th>Template</th>
+                          <th>Status</th>
+                          <th>Action</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <tr v-for="applicant in approvedApplicantTemplateAssignments" :key="applicant.id">
+                          <td>
+                            <div class="business-assign-templates__applicant">
+                              <strong>{{ applicant.name }}</strong>
+                              <span>{{ applicant.email }}</span>
+                            </div>
+                          </td>
+                          <td>{{ applicant.role }}</td>
+                          <td>{{ applicant.approvalDate }}</td>
+                          <td>{{ applicant.score }}</td>
+                          <td>
+                            <select
+                              v-model="applicant.selectedTemplateId"
+                              class="business-assign-templates__select"
+                              :disabled="!canEditBusinessModule('assessment-management')"
+                            >
+                              <option value="">Select template</option>
+                              <option v-for="template in assignableAssessmentTemplates" :key="template.id" :value="template.id">
+                                {{ template.title }}
+                              </option>
+                            </select>
+                          </td>
+                          <td>
+                            <span
+                              class="business-assign-templates__status"
+                              :class="{ 'is-assigned': applicant.assignmentStatus === 'Assigned' }"
+                            >
+                              {{ applicant.assignmentStatus }}
+                            </span>
+                          </td>
+                          <td>
+                            <button
+                              type="button"
+                              class="business-assign-templates__action"
+                              :disabled="!canEditBusinessModule('assessment-management')"
+                              @click="assignAssessmentTemplateToApplicant(applicant.id)"
+                            >
+                              {{ applicant.assignmentStatus === 'Assigned' ? 'Update' : 'Assign' }}
+                            </button>
+                          </td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </article>
+
+                <article v-else class="business-assign-templates__panel">
+                  <div v-if="assignedApplicantTemplateRows.length" class="business-assign-templates__table-wrap">
+                    <table class="business-assign-templates__table">
+                      <thead>
+                        <tr>
+                          <th>Applicant</th>
+                          <th>Applied Role</th>
+                          <th>Assigned Template</th>
+                          <th>Assigned Date</th>
+                          <th>Status</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <tr v-for="applicant in assignedApplicantTemplateRows" :key="`${applicant.id}-assigned`">
+                          <td>
+                            <div class="business-assign-templates__applicant">
+                              <strong>{{ applicant.name }}</strong>
+                              <span>{{ applicant.email }}</span>
+                            </div>
+                          </td>
+                          <td>{{ applicant.role }}</td>
+                          <td>{{ getAssignableTemplateLabel(applicant.selectedTemplateId) }}</td>
+                          <td>{{ applicant.assignedAt || 'Not set' }}</td>
+                          <td>
+                            <span class="business-assign-templates__status is-assigned">{{ applicant.assignmentStatus }}</span>
+                          </td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                  <div v-else class="business-assign-templates__empty">
+                    <strong>No templates assigned yet</strong>
+                    <p>Pick a template from the approved applicants tab and assign it to see the queue here.</p>
+                  </div>
+                </article>
+              </div>
+            </section>
+
+            <section v-else-if="activeSection === 'interview-scheduling'" class="business-interview-scheduling">
+              <div class="business-interview-scheduling__header">
+                <div class="business-interview-scheduling__header-copy">
+                  <span class="business-interview-scheduling__kicker">HR Recruitment Flow</span>
+                  <h2>Interview Scheduling</h2>
+                  <p>Create interview schedules, then review each applicant's progress in the Interview Status tab.</p>
+                </div>
+                <div class="business-interview-scheduling__header-actions">
+                  <div class="business-interview-scheduling__stat-strip" aria-label="Interview schedule stats">
+                    <span>{{ businessInterviewScheduleStats.total }} total</span>
+                    <span>{{ businessInterviewScheduleStats.scheduled }} scheduled</span>
+                    <span>{{ businessInterviewScheduleStats.completed }} completed</span>
+                  </div>
+                  <button
+                    type="button"
+                    class="business-interview-scheduling__refresh"
+                    :disabled="isBusinessInterviewRefreshing"
+                    @click="refreshBusinessInterviewApplicants"
+                  >
+                    {{ isBusinessInterviewRefreshing ? 'Refreshing...' : 'Refresh Applicants' }}
+                  </button>
+                </div>
+              </div>
+
+              <div class="business-assessment-management__tabs" role="tablist" aria-label="Interview scheduling views">
+                <button
+                  type="button"
+                  class="business-assessment-management__tab"
+                  :class="{ 'is-active': interviewSchedulingTab === 'schedule' }"
+                  @click="interviewSchedulingTab = 'schedule'"
+                >
+                  Create Schedule
+                </button>
+                <button
+                  type="button"
+                  class="business-assessment-management__tab"
+                  :class="{ 'is-active': interviewSchedulingTab === 'status' }"
+                  @click="interviewSchedulingTab = 'status'"
+                >
+                  Interview Status
+                </button>
+              </div>
+
+              <div v-if="interviewSchedulingTab === 'schedule'" class="business-interview-scheduling__layout">
+                <div class="business-interview-scheduling__main">
+                  <section class="business-interview-scheduling__card">
+                    <div class="business-interview-scheduling__card-head">
+                      <div>
+                        <span class="business-interview-scheduling__card-kicker">New Schedule</span>
+                        <h3>Create Interview Schedule</h3>
+                        <p>Interview approvals, applicant replies, and final results can be connected in the status workspace next.</p>
+                      </div>
+                    </div>
+
+                    <p v-if="businessInterviewSchedulingFormError" class="business-interview-scheduling__error">
+                      {{ businessInterviewSchedulingFormError }}
+                    </p>
+
+                    <fieldset class="business-interview-scheduling__fieldset" :disabled="!canEditBusinessModule('interview-scheduling')">
+                      <form class="business-interview-scheduling__form-grid" @submit.prevent="createBusinessInterviewSchedule">
+                        <label class="business-interview-scheduling__field">
+                          <span>Job Title</span>
+                          <select v-model="businessInterviewSchedulingForm.selectedJobKey" required>
+                            <option value="" disabled>Select job title</option>
+                            <option v-for="job in businessInterviewAcceptedJobOptions" :key="job.key" :value="job.key">
+                              {{ job.title }}
+                            </option>
+                          </select>
+                        </label>
+
+                        <label class="business-interview-scheduling__field">
+                          <span>Accepted Applicant</span>
+                          <select
+                            v-model="businessInterviewSchedulingForm.applicationId"
+                            :disabled="!businessInterviewSchedulingForm.selectedJobKey"
+                            required
+                          >
+                            <option value="" disabled>
+                              {{ businessInterviewSchedulingForm.selectedJobKey ? 'Select accepted applicant' : 'Select job title first' }}
+                            </option>
+                            <option v-for="applicant in businessInterviewFilteredApplicants" :key="applicant.id" :value="applicant.id">
+                              {{ applicant.applicantName }}
+                            </option>
+                          </select>
+                        </label>
+
+                        <p
+                          v-if="businessInterviewSchedulingForm.selectedJobKey && businessInterviewTechnicalGateHint"
+                          class="business-interview-scheduling__field-hint is-warning"
+                        >
+                          {{ businessInterviewTechnicalGateHint }}
+                        </p>
+
+                        <label class="business-interview-scheduling__field">
+                          <span>Interview Type</span>
+                          <select
+                            v-model="businessInterviewSchedulingForm.interviewType"
+                            :disabled="!businessInterviewSchedulingForm.applicationId"
+                            required
+                          >
+                            <option
+                              v-for="option in businessInterviewAvailableInterviewTypeOptions"
+                              :key="option.value"
+                              :value="option.value"
+                            >
+                              {{ option.label }}
+                            </option>
+                          </select>
+                        </label>
+
+                        <label class="business-interview-scheduling__field">
+                          <span>Schedule Date &amp; Time</span>
+                          <input
+                            v-model="businessInterviewSchedulingForm.scheduledAt"
+                            type="datetime-local"
+                            :min="businessInterviewMinScheduleDateTime"
+                            required
+                          />
+                        </label>
+
+                        <label class="business-interview-scheduling__field">
+                          <span>Mode</span>
+                          <select v-model="businessInterviewSchedulingForm.mode" required>
+                            <option value="in-person">In-person</option>
+                            <option value="online">Online</option>
+                          </select>
+                        </label>
+
+                        <label class="business-interview-scheduling__field">
+                          <span>{{ businessInterviewSchedulingForm.mode === 'online' ? 'Meeting Link' : 'Location' }}</span>
+                          <input
+                            v-model="businessInterviewSchedulingForm.locationOrLink"
+                            type="text"
+                            :placeholder="businessInterviewSchedulingForm.mode === 'online' ? 'https://meet...' : 'Office / room'"
+                            required
+                          />
+                        </label>
+
+                        <label class="business-interview-scheduling__field">
+                          <span>Interviewer</span>
+                          <input
+                            v-model="businessInterviewSchedulingForm.interviewer"
+                            type="text"
+                            placeholder="Enter interviewer name"
+                            required
+                          />
+                        </label>
+
+                        <label class="business-interview-scheduling__field business-interview-scheduling__field--full">
+                          <span>Notes (Optional)</span>
+                          <textarea
+                            v-model="businessInterviewSchedulingForm.notes"
+                            rows="3"
+                            placeholder="Add interview instructions"
+                          />
+                        </label>
+
+                        <div class="business-interview-scheduling__actions">
+                          <button type="submit" class="business-interview-scheduling__submit">
+                            Create Schedule
+                          </button>
+                          <button type="button" class="business-interview-scheduling__reset" @click="resetBusinessInterviewSchedulingForm">
+                            Reset
+                          </button>
+                        </div>
+                      </form>
+                    </fieldset>
+                  </section>
+                </div>
+
+                <aside class="business-interview-scheduling__card business-interview-scheduling__card--calendar">
+                  <div class="business-interview-scheduling__calendar-head">
+                    <h3>Schedule Calendar</h3>
+                    <div class="business-interview-scheduling__calendar-nav">
+                      <button type="button" @click="shiftBusinessInterviewCalendarMonth(-1)">&#8249;</button>
+                      <strong>{{ businessInterviewCalendarMonthLabel }}</strong>
+                      <button type="button" @click="shiftBusinessInterviewCalendarMonth(1)">&#8250;</button>
+                    </div>
+                  </div>
+
+                  <div class="business-interview-scheduling__calendar-grid business-interview-scheduling__calendar-grid--week">
+                    <span v-for="day in businessInterviewWeekdayLabels" :key="day">{{ day }}</span>
+                  </div>
+
+                  <div class="business-interview-scheduling__calendar-grid business-interview-scheduling__calendar-grid--days">
+                    <button
+                      v-for="day in businessInterviewCalendarDays"
+                      :key="day.key"
+                      type="button"
+                      class="business-interview-scheduling__day-cell"
+                      :class="{
+                        'is-muted': !day.isCurrentMonth,
+                        'is-today': day.isToday,
+                        'is-selected': day.isSelected,
+                        'is-busy': day.scheduleCount > 0,
+                        'is-past': day.isPastDate,
+                      }"
+                      :disabled="day.isPastDate"
+                      @click="selectBusinessInterviewCalendarDay(day)"
+                    >
+                      <span class="business-interview-scheduling__day-number">{{ day.label }}</span>
+                      <small v-if="day.scheduleCount > 0">{{ day.scheduleCount }}</small>
+                    </button>
+                  </div>
+
+                  <p class="business-interview-scheduling__calendar-caption">
+                    Scheduled interviews are marked with a badge. Click a date to set it in the schedule field.
+                  </p>
+
+                  <div class="business-interview-scheduling__day-list">
+                    <h4>{{ businessInterviewSelectedCalendarLabel }}</h4>
+                    <ul v-if="businessInterviewSelectedDaySchedules.length">
+                      <li v-for="item in businessInterviewSelectedDaySchedules" :key="item.id">
+                        <strong>{{ formatBusinessInterviewTime(item.scheduledAt) }}</strong>
+                        <span>{{ item.applicantName }}</span>
+                      </li>
+                    </ul>
+                    <p v-else class="business-interview-scheduling__day-empty">No scheduled interviews for this day.</p>
+                  </div>
+                </aside>
+              </div>
+
+              <div v-else class="business-interview-status">
+                <div class="business-interview-scheduling__stat-strip" aria-label="Interview status summary">
+                  <span>{{ businessInterviewStatusSummary.total }} applicants</span>
+                  <span>{{ businessInterviewStatusSummary.ready }} ready to schedule</span>
+                  <span>{{ businessInterviewStatusSummary.scheduled }} scheduled</span>
+                  <span>{{ businessInterviewStatusSummary.completed }} completed</span>
+                </div>
+
+                <section class="business-interview-scheduling__card business-interview-status__panel">
+                  <div class="business-interview-scheduling__card-head">
+                    <div>
+                      <span class="business-interview-scheduling__card-kicker">Interview Status</span>
+                      <h3>Applicant interview tracker</h3>
+                      <p>Static mock data for now. New schedules created in the first tab will also appear here.</p>
+                    </div>
+                  </div>
+
+                  <div v-if="businessInterviewStatusRows.length" class="business-user-management__table-wrap">
+                    <table class="business-user-management__table business-interview-status__table">
+                      <thead>
+                        <tr>
+                          <th>Applicant</th>
+                          <th>Position</th>
+                          <th>Current Stage</th>
+                          <th>Schedule</th>
+                          <th>Interviewer</th>
+                          <th>Status</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <tr v-for="row in businessInterviewStatusRows" :key="`${row.id}-status`">
+                          <td>
+                            <div class="business-interview-status__applicant">
+                              <strong>{{ row.applicantName }}</strong>
+                              <span>{{ row.applicantEmail }}</span>
+                              <small>{{ row.applicantId }}</small>
+                            </div>
+                          </td>
+                          <td>{{ row.jobTitle }}</td>
+                          <td>
+                            <div class="business-interview-status__stage">
+                              <strong>{{ row.currentStage }}</strong>
+                              <span>{{ row.stageDetail }}</span>
+                            </div>
+                          </td>
+                          <td>{{ row.scheduleLabel }}</td>
+                          <td>{{ row.interviewer }}</td>
+                          <td>
+                            <span
+                              class="business-interview-status__badge"
+                              :class="resolveBusinessInterviewStatusBadgeClass(row.statusTone)"
+                            >
+                              {{ row.statusLabel }}
+                            </span>
+                          </td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+
+                  <div v-else class="business-interview-status__empty">
+                    <strong>No interview status rows yet</strong>
+                    <p>Add mock applicants or create interview schedules to populate this table.</p>
+                  </div>
+                </section>
+              </div>
+            </section>
+
+            <section
+              v-else-if="activeSection === 'applicant-score'"
+              class="business-results"
+            >
+              <article v-for="item in currentSection.cards" :key="item.title" class="business-results__card">
+                <h3>{{ item.title }}</h3>
+                <p>{{ item.copy }}</p>
+              </article>
+            </section>
+
+            <section v-else-if="activeSection === 'training-templates'" class="business-assessment-management business-training-management">
+              <div class="business-assessment-management__tabs" role="tablist" aria-label="Training template views">
+                <button
+                  v-if="canViewTrainingTemplateBuilder"
+                  type="button"
+                  class="business-assessment-management__tab"
+                  :class="{ 'is-active': trainingTemplatesTab === 'builder' }"
+                  @click="setTrainingTemplatesTab('builder')"
+                >
+                  Create Template
+                </button>
+                <button
+                  v-if="canViewTrainingAssignments"
+                  type="button"
+                  class="business-assessment-management__tab"
+                  :class="{ 'is-active': trainingTemplatesTab === 'assignments' }"
+                  @click="setTrainingTemplatesTab('assignments')"
+                >
+                  Assign Templates
+                </button>
+              </div>
+
+              <div v-if="trainingTemplatesTab === 'builder' && canViewTrainingTemplateBuilder" class="business-template-builder">
+                <div class="business-template-builder__editor">
+                  <fieldset class="business-template-builder__fieldset" :disabled="!canEditBusinessModule('training-templates')">
+                    <div class="business-assessment-builder__bar">
+                      <label class="business-template-builder__select-wrap business-assessment-builder__picker">
+                        <span>{{ editingTrainingTemplateId ? 'Editing Template' : 'Open Template' }}</span>
+                        <select :value="editingTrainingTemplateId" @change="handleTrainingTemplateSelection($event.target.value)">
+                          <option value="">New template</option>
+                          <option v-for="template in trainingTemplateLibrary" :key="template.id" :value="template.id">
+                            {{ template.title || 'Untitled template' }} | {{ template.questions.length }} questions
+                          </option>
+                        </select>
+                      </label>
+                      <div class="business-assessment-builder__bar-status">
+                        <span>{{ trainingTemplateLibrary.length }} saved</span>
+                        <small v-if="editingTrainingTemplateId">
+                          Updated {{ formatAssessmentTemplateUpdatedAt(trainingTemplateLibrary.find((template) => template.id === editingTrainingTemplateId)?.updatedAt) }}
+                        </small>
+                      </div>
+                      <div class="business-template-builder__hero-actions">
+                        <button
+                          type="button"
+                          class="business-template-builder__publish business-template-builder__publish--secondary"
+                          @click="startNewTrainingTemplate"
+                        >
+                          New
+                        </button>
+                        <button type="button" class="business-template-builder__publish" @click="saveTrainingTemplate">
+                          {{ editingTrainingTemplateId ? 'Update' : 'Save' }}
+                        </button>
+                      </div>
+                    </div>
+
+                    <div class="business-template-builder__hero">
+                      <div>
+                        <p class="business-template-builder__eyebrow">Training Builder</p>
+                        <h2>Build reusable training templates in one workspace</h2>
+                        <p>Prepare onboarding and upskilling flows here, then switch to the assign tab to send them out.</p>
+                      </div>
+                    </div>
+
+                    <article class="business-template-builder__card business-template-builder__card--header">
+                      <label class="business-template-builder__field">
+                        <span>Template Title</span>
+                        <input v-model="trainingTemplateDraft.title" type="text" placeholder="New hire onboarding checklist" />
+                      </label>
+                      <label class="business-template-builder__field">
+                        <span>Description</span>
+                        <textarea v-model="trainingTemplateDraft.description" rows="3" placeholder="Describe what this training template covers." />
+                      </label>
+                    </article>
+
+                    <article class="business-template-builder__card business-template-builder__toolbar">
+                      <div class="business-template-builder__toolbar-copy">
+                        <strong>Add Template Block</strong>
+                        <span>Select a question type, then insert it into the training flow.</span>
+                      </div>
+                      <div class="business-template-builder__toolbar-actions">
+                        <label class="business-template-builder__select-wrap">
+                          <span>Question type</span>
+                          <select v-model="selectedTrainingQuestionType">
+                            <option v-for="type in trainingQuestionTypeOptions" :key="type.value" :value="type.value">
+                              {{ type.label }}
+                            </option>
+                          </select>
+                        </label>
+                        <button type="button" class="business-template-builder__add" @click="addTrainingTemplateQuestion">
+                          <i class="bi bi-plus-lg" aria-hidden="true" />
+                          Add question
+                        </button>
+                      </div>
+                    </article>
+
+                    <TransitionGroup name="business-template-question" tag="div" class="business-template-builder__questions">
+                      <article
+                        v-for="(question, index) in trainingTemplateDraft.questions"
+                        :key="question.id"
+                        class="business-template-builder__card business-template-builder__question"
+                      >
+                        <div class="business-template-builder__question-top">
+                          <div class="business-template-builder__question-meta">
+                            <span class="business-template-builder__question-order">Question {{ index + 1 }}</span>
+                            <span class="business-template-builder__question-type">
+                              <i :class="resolveTrainingQuestionTypeMeta(question.type).icon" aria-hidden="true" />
+                              {{ resolveTrainingQuestionTypeMeta(question.type).label }}
+                            </span>
+                          </div>
+                          <button type="button" class="business-template-builder__remove" @click="removeTrainingTemplateQuestion(question.id)">
+                            Remove
+                          </button>
+                        </div>
+
+                        <label class="business-template-builder__field">
+                          <span>Question</span>
+                          <input v-model="question.label" type="text" placeholder="Enter question title" />
+                        </label>
+
+                        <label class="business-template-builder__field">
+                          <span>Helper text</span>
+                          <input v-model="question.helpText" type="text" placeholder="Optional helper copy" />
+                        </label>
+
+                        <div
+                          v-if="question.type === 'multiple-choice' || question.type === 'checkboxes'"
+                          class="business-template-builder__options"
+                        >
+                          <span>Answer options</span>
+                          <div
+                            v-for="(option, optionIndex) in question.options"
+                            :key="`${question.id}-option-${optionIndex}`"
+                            class="business-template-builder__option-row"
+                          >
+                            <i :class="question.type === 'multiple-choice' ? 'bi bi-circle' : 'bi bi-square'" aria-hidden="true" />
+                            <input v-model="question.options[optionIndex]" type="text" :placeholder="`Option ${optionIndex + 1}`" />
+                          </div>
+                        </div>
+
+                        <div v-else-if="question.type === 'rating'" class="business-template-builder__scale">
+                          <span>Scale preview</span>
+                          <div class="business-template-builder__scale-points">
+                            <span v-for="point in question.options" :key="`${question.id}-${point}`">{{ point }}</span>
+                          </div>
+                        </div>
+
+                        <label class="business-template-builder__toggle">
+                          <input v-model="question.required" type="checkbox" />
+                          <span>Required question</span>
+                        </label>
+                      </article>
+                    </TransitionGroup>
+                  </fieldset>
+                </div>
+
+                <aside class="business-template-preview">
+                  <div class="business-template-preview__shell">
+                    <div class="business-template-preview__topbar">
+                      <span class="business-template-preview__badge">Live Preview</span>
+                      <strong>Training Preview</strong>
+                    </div>
+                    <article class="business-template-preview__form">
+                      <div class="business-template-preview__header">
+                        <h3 :class="{ 'business-template-preview__placeholder': !trainingTemplateDraft.title }">
+                          {{ trainingTemplateDraft.title || 'Untitled training template' }}
+                        </h3>
+                        <p :class="{ 'business-template-preview__placeholder': !trainingTemplateDraft.description }">
+                          {{ trainingTemplateDraft.description || 'Add a short description so team members know what this training covers.' }}
+                        </p>
+                      </div>
+
+                      <article
+                        v-for="(question, index) in trainingTemplateDraft.questions"
+                        :key="`${question.id}-preview`"
+                        class="business-template-preview__question"
+                      >
+                        <div class="business-template-preview__question-head">
+                          <span>Question {{ index + 1 }}</span>
+                          <small v-if="question.required">Required</small>
+                        </div>
+                        <strong :class="{ 'business-template-preview__placeholder': !question.label }">
+                          {{ question.label || 'Untitled question' }}
+                        </strong>
+                        <p
+                          v-if="question.helpText || !['multiple-choice', 'checkboxes', 'rating'].includes(question.type)"
+                          :class="{ 'business-template-preview__placeholder': !question.helpText }"
+                        >
+                          {{ question.helpText || 'Optional helper text appears here.' }}
+                        </p>
+
+                        <input
+                          v-if="question.type === 'short-text'"
+                          type="text"
+                          placeholder="Short answer text"
+                          readonly
+                        />
+                        <textarea
+                          v-else-if="question.type === 'paragraph'"
+                          rows="4"
+                          placeholder="Long answer text"
+                          readonly
+                        />
+                        <div
+                          v-else-if="question.type === 'multiple-choice' || question.type === 'checkboxes'"
+                          class="business-template-preview__choices"
+                        >
+                          <label
+                            v-for="(option, optionIndex) in question.options"
+                            :key="`${question.id}-choice-${optionIndex}`"
+                            class="business-template-preview__choice"
+                          >
+                            <input :type="question.type === 'multiple-choice' ? 'radio' : 'checkbox'" :name="question.id" disabled />
+                            <span :class="{ 'business-template-preview__placeholder': !option }">
+                              {{ option || `Option ${optionIndex + 1}` }}
+                            </span>
+                          </label>
+                        </div>
+                        <div v-else-if="question.type === 'rating'" class="business-template-preview__rating">
+                          <button v-for="point in question.options" :key="`${question.id}-rating-${point}`" type="button" disabled>
+                            {{ point }}
+                          </button>
+                        </div>
+                      </article>
+
+                      <div class="business-template-preview__footer">
+                        <button type="button" disabled>Start Training</button>
+                      </div>
+                    </article>
+                  </div>
+                </aside>
+              </div>
+
+              <div v-else-if="canViewTrainingAssignments" class="business-assign-templates">
+                <div class="business-assign-templates__header">
+                  <div>
+                    <p class="business-assign-templates__eyebrow">Training Assignment</p>
+                    <h2>Assign saved training templates without leaving this page</h2>
+                    <p>Choose a saved training template and assign it to onboarding or upskilling members from the table below.</p>
+                  </div>
+                  <div class="business-assign-templates__summary">
+                    <span>{{ trainingTemplateAssignments.length }} ready members</span>
+                    <span>{{ assignedTrainingTemplateRows.length }} templates assigned</span>
+                  </div>
+                </div>
+
+                <div class="business-assign-templates__tabs">
+                  <button
+                    type="button"
+                    class="business-assign-templates__tab"
+                    :class="{ 'is-active': trainingAssignmentTab === 'ready-members' }"
+                    @click="trainingAssignmentTab = 'ready-members'"
+                  >
+                    Ready Members
+                  </button>
+                  <button
+                    type="button"
+                    class="business-assign-templates__tab"
+                    :class="{ 'is-active': trainingAssignmentTab === 'assigned-templates' }"
+                    @click="trainingAssignmentTab = 'assigned-templates'"
+                  >
+                    Assigned Templates
+                  </button>
+                </div>
+
+                <article v-if="trainingAssignmentTab === 'ready-members'" class="business-assign-templates__panel">
+                  <div class="business-assign-templates__table-wrap">
+                    <table class="business-assign-templates__table">
+                      <thead>
+                        <tr>
+                          <th>Member</th>
+                          <th>Role</th>
+                          <th>Training Stage</th>
+                          <th>Template</th>
+                          <th>Status</th>
+                          <th>Action</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <tr v-for="member in trainingTemplateAssignments" :key="member.id">
+                          <td>
+                            <div class="business-assign-templates__applicant">
+                              <strong>{{ member.name }}</strong>
+                              <span>{{ member.email }}</span>
+                            </div>
+                          </td>
+                          <td>{{ member.role }}</td>
+                          <td>{{ member.stage }}</td>
+                          <td>
+                            <select
+                              v-model="member.selectedTemplateId"
+                              class="business-assign-templates__select"
+                              :disabled="!canEditTrainingAssignments"
+                            >
+                              <option value="">Select template</option>
+                              <option v-for="template in assignableTrainingTemplates" :key="template.id" :value="template.id">
+                                {{ template.title }}
+                              </option>
+                            </select>
+                          </td>
+                          <td>
+                            <span
+                              class="business-assign-templates__status"
+                              :class="{ 'is-assigned': member.assignmentStatus === 'Assigned' }"
+                            >
+                              {{ member.assignmentStatus }}
+                            </span>
+                          </td>
+                          <td>
+                            <button
+                              type="button"
+                              class="business-assign-templates__action"
+                              :disabled="!canEditTrainingAssignments"
+                              @click="assignTrainingTemplateToMember(member.id)"
+                            >
+                              {{ member.assignmentStatus === 'Assigned' ? 'Update' : 'Assign' }}
+                            </button>
+                          </td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                </article>
+
+                <article v-else class="business-assign-templates__panel">
+                  <div v-if="assignedTrainingTemplateRows.length" class="business-assign-templates__table-wrap">
+                    <table class="business-assign-templates__table">
+                      <thead>
+                        <tr>
+                          <th>Member</th>
+                          <th>Role</th>
+                          <th>Assigned Template</th>
+                          <th>Assigned Date</th>
+                          <th>Progress</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        <tr v-for="member in assignedTrainingTemplateRows" :key="`${member.id}-assigned`">
+                          <td>
+                            <div class="business-assign-templates__applicant">
+                              <strong>{{ member.name }}</strong>
+                              <span>{{ member.email }}</span>
+                            </div>
+                          </td>
+                          <td>{{ member.role }}</td>
+                          <td>{{ getAssignableTrainingTemplateLabel(member.selectedTemplateId) }}</td>
+                          <td>{{ member.assignedAt || 'Not set' }}</td>
+                          <td>
+                            <span class="business-assign-templates__status is-assigned">{{ member.progressStatus }}</span>
+                          </td>
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                  <div v-else class="business-assign-templates__empty">
+                    <strong>No training templates assigned yet</strong>
+                    <p>Save a training template first, then assign it from the ready members tab.</p>
+                  </div>
+                </article>
+              </div>
             </section>
 
             <section v-else-if="activeSection === 'profile'" class="business-profile">
@@ -3279,15 +8093,6 @@ onBeforeUnmount(() => {
               </section>
             </Transition>
 
-            <section
-              v-if="activeSection !== 'subscriptions' && activeSection !== 'job-post' && activeSection !== 'profile' && activeSection !== 'training-templates'"
-              class="business-results"
-            >
-              <article v-for="item in currentSection.cards" :key="item.title" class="business-results__card">
-                <strong>{{ item.title }}</strong>
-                <p>{{ item.copy }}</p>
-              </article>
-            </section>
           </div>
         </Transition>
       </main>
@@ -3429,14 +8234,14 @@ onBeforeUnmount(() => {
 
 .business-toast {
   position: fixed;
-  bottom: 2rem;
-  left: 1.5rem;
+  top: 50%;
+  left: 50%;
   z-index: 80;
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
   gap: 0.85rem;
   align-items: center;
-  width: min(28rem, calc(100vw - 1.5rem));
+  width: min(32rem, calc(100vw - 2rem));
   padding: 0.95rem 1rem;
   border: 1px solid rgba(220, 38, 38, 0.14);
   border-radius: 1rem;
@@ -3444,6 +8249,7 @@ onBeforeUnmount(() => {
   box-shadow: 0 20px 40px rgba(15, 23, 42, 0.16);
   backdrop-filter: blur(16px);
   -webkit-backdrop-filter: blur(16px);
+  transform: translate(-50%, -50%);
 }
 
 .business-toast.success {
@@ -3511,6 +8317,49 @@ onBeforeUnmount(() => {
   line-height: 1.45;
 }
 
+.business-toast__actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.business-toast__action {
+  min-height: 2rem;
+  padding: 0.38rem 0.72rem;
+  border-radius: 0.8rem;
+  border: 1px solid #dbe2ea;
+  background: #ffffff;
+  color: #334155;
+  font: inherit;
+  font-size: 0.78rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: border-color 0.18s ease, background-color 0.18s ease, color 0.18s ease, transform 0.18s ease;
+  white-space: nowrap;
+}
+
+.business-toast__action.is-primary {
+  border-color: #cbd5e1;
+  background: #ffffff;
+  color: #0f172a;
+}
+
+.business-toast__action.is-secondary {
+  border-color: #dbe2ea;
+  background: #f8fafc;
+  color: #475569;
+}
+
+.business-toast__action.is-danger {
+  border-color: #f3c6c6;
+  background: #fff7f7;
+  color: #b42318;
+}
+
+.business-toast__action:hover {
+  transform: translateY(-1px);
+}
+
 .business-toast__close {
   width: 2rem;
   height: 2rem;
@@ -3540,7 +8389,7 @@ onBeforeUnmount(() => {
 .business-toast-enter-from,
 .business-toast-leave-to {
   opacity: 0;
-  transform: translateY(10px);
+  transform: translate(-50%, calc(-50% + 12px)) scale(0.98);
 }
 
 .business-sidebar {
@@ -4719,10 +9568,12 @@ onBeforeUnmount(() => {
   align-items: flex-start;
   justify-content: space-between;
   gap: 1rem;
-  padding: 1.35rem 1.45rem;
-  border: 1px solid #dce7df;
-  border-radius: 24px;
-  background: linear-gradient(180deg, #ffffff 0%, #f8fcf9 100%);
+  padding: 1.1rem 1.2rem;
+  border: 1px solid #d6ddd8;
+  border-radius: 8px;
+  background: #ffffff;
+  color: #1f2937;
+  transition: border-color 180ms ease, box-shadow 180ms ease, background-color 180ms ease;
 }
 
 .business-job-post__copy {
@@ -4730,43 +9581,45 @@ onBeforeUnmount(() => {
 }
 
 .business-job-post__eyebrow {
-  margin: 0;
-  color: #5f7e6a;
-  font-size: 0.76rem;
-  font-weight: 800;
+  margin: 0 0 0.35rem;
+  color: #6b7280;
+  font-size: 0.72rem;
+  font-weight: 700;
   letter-spacing: 0.08em;
   text-transform: uppercase;
 }
 
 .business-job-post__lead h2 {
-  margin: 0.35rem 0 0;
-  color: #173828;
-  font-size: 1.7rem;
+  margin: 0;
+  color: #111827;
+  font-size: clamp(1.2rem, 1.8vw, 1.55rem);
 }
 
 .business-job-post__lead p {
-  margin: 0.7rem 0 0;
-  color: #617267;
-  line-height: 1.7;
+  margin: 0.45rem 0 0;
+  color: #6b7280;
+  line-height: 1.55;
 }
 
 .business-job-post__button {
   flex-shrink: 0;
-  padding: 0.9rem 1.25rem;
   border: 0;
-  border-radius: 14px;
-  background: linear-gradient(135deg, #1f7a3f 0%, #2e9b56 100%);
-  color: #ffffff;
+  padding: 0;
+  background: transparent;
+  color: #111827;
   font: inherit;
-  font-weight: 800;
+  font-weight: 700;
   cursor: pointer;
-  box-shadow: 0 14px 28px rgba(31, 122, 63, 0.18);
-  transition: transform 0.2s ease, box-shadow 0.2s ease;
+  text-decoration: underline;
+  text-decoration-thickness: 0.08em;
+  text-underline-offset: 0.2em;
+  transition: color 0.2s ease, opacity 0.2s ease;
+  align-self: flex-start;
 }
 
 .business-job-post__button:hover {
-  transform: translateY(1px);
-  box-shadow: 0 10px 22px rgba(31, 122, 63, 0.14);
+  color: #374151;
+  opacity: 0.9;
 }
 
 .business-job-post__highlights {
@@ -4776,71 +9629,1541 @@ onBeforeUnmount(() => {
 }
 
 .business-job-post__highlight,
-.business-job-post__card {
-  padding: 1.2rem;
-  border: 1px solid #dce7df;
-  border-radius: 20px;
+.business-job-post__panel {
+  padding: 1rem;
+  border: 1px solid #d6ddd8;
+  border-radius: 8px;
   background: #ffffff;
+  transition: border-color 180ms ease, box-shadow 180ms ease, transform 180ms ease;
 }
 
 .business-job-post__highlight span,
 .business-job-post__tips-label {
   display: block;
-  color: #6d8175;
+  color: #4b5563;
   font-size: 0.78rem;
   font-weight: 700;
 }
 
 .business-job-post__highlight strong,
-.business-job-post__card strong {
+.business-job-post__panel strong {
   display: block;
   margin-top: 0.45rem;
-  color: #173828;
+  color: #111827;
   font-size: 1rem;
+}
+
+.business-job-post__posted-layout {
+  display: grid;
+  gap: 1rem;
+}
+
+.business-job-post__create {
+  display: block;
+}
+
+.business-job-post__panel-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.85rem;
+}
+
+.business-job-post__panel-head strong {
+  margin-top: 0.28rem;
+}
+
+.business-job-post__panel-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0.45rem 0.72rem;
+  border-radius: 4px;
+  background: #f3f4f6;
+  color: #374151;
+  font-size: 0.76rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.business-job-post__shell {
+  display: grid;
+  grid-template-columns: minmax(0, 1.18fr) minmax(320px, 0.88fr);
+  gap: 1rem;
+  align-items: start;
+}
+
+.business-job-post__form-shell,
+.business-job-post__live-preview {
+  display: grid;
+  gap: 0.95rem;
+}
+
+.business-job-post__form-shell {
+  padding: 1rem;
+  border: 1px solid #d6ddd8;
+  border-radius: 8px;
+  background: #ffffff;
+  transition: border-color 180ms ease, box-shadow 180ms ease, transform 180ms ease;
+}
+
+.business-job-post__fieldset,
+.business-user-management__fieldset,
+.business-template-builder__fieldset {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-inline-size: 0;
 }
 
 .business-job-post__grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 1rem;
+  gap: 0.9rem;
 }
 
-.business-job-post__card {
+.business-job-post__grid--two {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.business-job-post__grid--three {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.business-job-post__field {
+  display: grid;
+  gap: 0.45rem;
+}
+
+.business-job-post__field--spacer {
+  visibility: hidden;
+}
+
+.business-job-post__field span {
+  color: #4b5563;
+  font-size: 0.8rem;
+  font-weight: 700;
+}
+
+.business-job-post__field input,
+.business-job-post__field select,
+.business-job-post__field textarea {
+  width: 100%;
+  border: 1px solid #d1d5db;
+  border-radius: 6px;
+  background: #fff;
+  color: #111827;
+  font: inherit;
+  padding: 0.72rem 0.8rem;
+  resize: vertical;
+  outline: none;
+  transition: border-color 180ms ease, box-shadow 180ms ease, background-color 180ms ease;
+}
+
+.business-job-post__field textarea {
+  min-height: 96px;
+}
+
+.business-job-post__range {
+  width: 100%;
+}
+
+.business-job-post__field input:focus,
+.business-job-post__field select:focus,
+.business-job-post__field textarea:focus {
+  border-color: #9ca3af;
+  box-shadow: 0 0 0 3px rgba(156, 163, 175, 0.14);
+}
+
+.business-job-post__actions {
+  display: flex;
+  justify-content: flex-start;
+  gap: 0.75rem;
+  padding-top: 0.15rem;
+}
+
+.business-job-post__save,
+.business-job-post__secondary {
+  min-height: 40px;
+  padding: 0.72rem 0.95rem;
+  border-radius: 6px;
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background-color 180ms ease, border-color 180ms ease, transform 180ms ease, box-shadow 180ms ease;
+}
+
+.business-job-post__save {
+  border: 1px solid #111827;
+  background: #111827;
+  color: #ffffff;
+}
+
+.business-job-post__secondary {
+  border: 1px solid #d1d5db;
+  background: #ffffff;
+  color: #374151;
+}
+
+.business-job-post__save:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 10px 18px rgba(17, 24, 39, 0.12);
+}
+
+.business-job-post__secondary:hover {
+  transform: translateY(-1px);
+  background: #f9fafb;
+}
+
+.business-job-post__save:disabled,
+.business-job-post__secondary:disabled {
+  cursor: wait;
+  opacity: 0.72;
+  transform: none;
+  box-shadow: none;
+}
+
+.business-job-post__live-preview {
+  position: sticky;
+  top: 1rem;
+  padding: 0.9rem;
+  border: 1px solid #d6ddd8;
+  border-radius: 8px;
+  background: #f9fafb;
+  transition: border-color 180ms ease, box-shadow 180ms ease, background-color 180ms ease;
+}
+
+.business-job-post__preview-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.business-job-post__preview-status,
+.business-job-post__preview-date {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.32rem 0.55rem;
+  border-radius: 4px;
+  background: #ffffff;
+  border: 1px solid #d6ddd8;
+  color: #374151;
+  font-size: 0.74rem;
+  font-weight: 700;
+}
+
+.business-job-post__preview-status {
+  background: #111827;
+  border-color: #111827;
+  color: #ffffff;
+}
+
+.business-job-post__preview-main,
+.business-job-post__preview-meta,
+.business-job-post__preview-section,
+.business-job-post__preview-panel,
+.business-job-post__preview-summary-card {
+  padding: 1rem;
+  border: 1px solid #d6ddd8;
+  border-radius: 8px;
+  background: #ffffff;
+  transition: border-color 180ms ease, box-shadow 180ms ease, transform 180ms ease;
+}
+
+.business-job-post__preview-main {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
-  align-items: flex-start;
+  gap: 1rem;
+  align-items: center;
+}
+
+.business-job-post__preview-logo {
+  width: 4.1rem;
+  height: 4.1rem;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  border-radius: 8px;
+  background: #111827;
+  color: #ffffff;
+  font-size: 1.2rem;
+  font-weight: 800;
+}
+
+.business-job-post__preview-logo-image {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.business-job-post__preview-copy-wrap {
+  display: grid;
+  gap: 0.45rem;
+  min-width: 0;
+}
+
+.business-job-post__preview-copy-wrap h3 {
+  margin: 0;
+  color: #111827;
+  font-size: 1.15rem;
+}
+
+.business-job-post__preview-company {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  margin: 0;
+  color: #4b5563;
+  line-height: 1.5;
+}
+
+.business-job-post__preview-rating {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.45rem;
+  color: #6b7280;
+  font-size: 0.82rem;
+}
+
+.business-job-post__preview-stars {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  color: #9ca3af;
+}
+
+.business-job-post__preview-meta {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.7rem;
+}
+
+.business-job-post__preview-meta span {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  min-height: 2.2rem;
+  padding: 0.4rem 0.55rem;
+  border: 1px solid #e5e7eb;
+  border-radius: 6px;
+  background: #f9fafb;
+  color: #4b5563;
+  font-size: 0.78rem;
+  font-weight: 700;
+}
+
+.business-job-post__preview-section,
+.business-job-post__preview-panel {
+  display: grid;
+  gap: 0.7rem;
+}
+
+.business-job-post__preview-section h4,
+.business-job-post__preview-panel h4 {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  margin: 0;
+  color: #111827;
+  font-size: 0.95rem;
+}
+
+.business-job-post__preview-section p,
+.business-job-post__preview-panel p {
+  margin: 0;
+  color: #6b7280;
+  line-height: 1.6;
+}
+
+.business-job-post__preview-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 0.95rem;
 }
 
-.business-job-post__card p {
-  margin: 0.65rem 0 0;
-  color: #617267;
-  line-height: 1.7;
+.business-job-post__preview-section ul {
+  margin: 0;
+  padding-left: 1.15rem;
+  display: grid;
+  gap: 0.55rem;
+  color: #374151;
 }
 
-.business-job-post__card-icon {
+.business-job-post__preview-summary {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.95rem;
+}
+
+.business-job-post__preview-summary-card {
+  gap: 0.4rem;
+}
+
+.business-job-post__preview-summary-card > span:not(.business-job-post__preview-summary-icon) {
+  color: #4b5563;
+  font-size: 0.78rem;
+  font-weight: 700;
+}
+
+.business-job-post__preview-summary-card strong {
+  color: #111827;
+}
+
+.business-job-post__preview-summary-icon {
+  width: 2.4rem;
+  height: 2.4rem;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 2.8rem;
-  height: 2.8rem;
-  border-radius: 14px;
-  background: #ebf6ef;
-  color: #1f7a3f;
-  font-size: 1.1rem;
+  border-radius: 6px;
+  background: #f3f4f6;
+  color: #111827;
+  font-size: 1rem;
 }
 
-.business-job-post__card--tips {
-  grid-column: 1 / -1;
-  grid-template-columns: 1fr;
+.business-job-post__lead:hover,
+.business-job-post__highlight:hover,
+.business-job-post__panel:hover,
+.business-job-post__form-shell:hover,
+.business-job-post__live-preview:hover,
+.business-job-post__preview-main:hover,
+.business-job-post__preview-meta:hover,
+.business-job-post__preview-section:hover,
+.business-job-post__preview-panel:hover,
+.business-job-post__preview-summary-card:hover {
+  border-color: #c5cec8;
+  box-shadow: 0 8px 18px rgba(17, 24, 39, 0.04);
 }
 
-.business-job-post__tips-list {
+.business-job-post__posted-list {
   display: grid;
-  gap: 0.65rem;
-  margin: 0.95rem 0 0;
-  padding-left: 1.15rem;
+  gap: 0.8rem;
+}
+
+.business-job-post__posted-empty {
+  margin: 0;
+  padding: 1rem;
+  border: 1px dashed #d6ddd8;
+  border-radius: 8px;
+  background: #f9fbfa;
   color: #617267;
+  line-height: 1.6;
+}
+
+.business-job-post__posted-main strong,
+.business-job-post__posted-metric span,
+.business-job-post__posted-side span {
+  display: block;
+  color: #173828;
+}
+
+.business-job-post__posted-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.7fr) auto auto auto;
+  gap: 1rem;
+  align-items: center;
+  padding: 1rem;
+  border: 1px solid #d6ddd8;
+  border-radius: 8px;
+  background: #ffffff;
+  position: relative;
+}
+
+.business-job-post__posted-top {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  flex-wrap: wrap;
+}
+
+.business-job-post__posted-main p,
+.business-job-post__posted-main small {
+  display: block;
+  margin: 0.32rem 0 0;
+  color: #617267;
+  line-height: 1.55;
+}
+
+.business-job-post__posted-main small {
+  font-size: 0.78rem;
+}
+
+.business-job-post__posted-metric,
+.business-job-post__posted-side {
+  min-width: 7.5rem;
+  display: grid;
+  justify-items: start;
+  gap: 0.15rem;
+}
+
+.business-job-post__posted-metric span,
+.business-job-post__posted-side span {
+  color: #6d8175;
+  font-size: 0.76rem;
+  font-weight: 700;
+}
+
+.business-job-post__posted-metric strong,
+.business-job-post__posted-side strong {
+  display: block;
+  margin-top: 0.35rem;
+  color: #173828;
+}
+
+.business-job-post__status {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0.4rem 0.7rem;
+  border-radius: 999px;
+  font-size: 0.74rem;
+  font-weight: 800;
+  white-space: nowrap;
+}
+
+.business-job-post__status.is-open {
+  background: #eaf8f0;
+  color: #1f7a3f;
+}
+
+.business-job-post__status.is-draft {
+  background: #fff4db;
+  color: #986300;
+}
+
+.business-job-post__status.is-closed {
+  background: #f3f4f6;
+  color: #667085;
+}
+
+.business-job-post__posted-actions {
+  justify-self: end;
+}
+
+.business-job-post__menu {
+  position: relative;
+}
+
+.business-job-post__menu-trigger {
+  width: 2.4rem;
+  min-width: 2.4rem;
+  min-height: 2.4rem;
+  padding: 0;
+  border: 1px solid #d1d5db;
+  border-radius: 8px;
+  background: #ffffff;
+  color: #374151;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 180ms ease, border-color 180ms ease, transform 180ms ease, box-shadow 180ms ease;
+}
+
+.business-job-post__menu-trigger:hover {
+  transform: translateY(-1px);
+  background: #f9fafb;
+}
+
+.business-job-post__menu-trigger:disabled {
+  cursor: not-allowed;
+  opacity: 0.65;
+  transform: none;
+  box-shadow: none;
+}
+
+.business-job-post__menu-panel {
+  position: absolute;
+  top: calc(100% + 0.45rem);
+  right: 0;
+  z-index: 12;
+  min-width: 11rem;
+  display: grid;
+  gap: 0.2rem;
+  padding: 0.4rem;
+  border: 1px solid #d6ddd8;
+  border-radius: 10px;
+  background: #ffffff;
+  box-shadow: 0 16px 32px rgba(17, 24, 39, 0.12);
+}
+
+.business-job-post__menu-action {
+  min-height: 2.35rem;
+  padding: 0.55rem 0.7rem;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: #111827;
+  font: inherit;
+  font-weight: 700;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 180ms ease, color 180ms ease;
+}
+
+.business-job-post__menu-action:hover {
+  background: #f9fafb;
+}
+
+.business-job-post__menu-action.is-danger {
+  color: #b91c1c;
+}
+
+.business-job-post__menu-action:disabled {
+  cursor: not-allowed;
+  opacity: 0.65;
+}
+
+.business-user-management {
+  display: grid;
+  gap: 1rem;
+}
+
+.business-user-management__lead {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 1.1rem 1.2rem;
+  border: 1px solid #d6ddd8;
+  border-radius: 8px;
+  background: #ffffff;
+  color: #1f2937;
+  transition: border-color 180ms ease, box-shadow 180ms ease, background-color 180ms ease;
+}
+
+.business-user-management__copy {
+  max-width: 42rem;
+}
+
+.business-user-management__lead-meta {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.6rem;
+}
+
+.business-user-management__eyebrow {
+  margin: 0 0 0.35rem;
+  color: #6b7280;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.business-user-management__lead h2 {
+  margin: 0;
+  color: #111827;
+  font-size: clamp(1.2rem, 1.8vw, 1.55rem);
+}
+
+.business-user-management__lead p {
+  margin: 0.45rem 0 0;
+  color: #6b7280;
+  line-height: 1.55;
+}
+
+.business-user-management__panel {
+  display: grid;
+  gap: 1rem;
+  padding: 1rem;
+  border: 1px solid #d6ddd8;
+  border-radius: 8px;
+  background: #ffffff;
+  transition: border-color 180ms ease, box-shadow 180ms ease, transform 180ms ease;
+}
+
+.business-user-management__panel-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 0.85rem;
+}
+
+.business-user-management__panel-label {
+  margin: 0;
+  color: #4b5563;
+  font-size: 0.76rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.business-user-management__panel-head h3 {
+  margin: 0.3rem 0 0;
+  color: #111827;
+  font-size: 1.05rem;
+}
+
+.business-user-management__panel-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0.45rem 0.72rem;
+  border-radius: 4px;
+  background: #f3f4f6;
+  color: #374151;
+  font-size: 0.76rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.business-user-management__notice {
+  margin: 0;
+  padding: 0.9rem 1rem;
+  border: 1px dashed #d6ddd8;
+  border-radius: 8px;
+  background: #f9fbfa;
+  color: #617267;
+  line-height: 1.6;
+}
+
+.business-user-management__grid {
+  display: grid;
+  gap: 0.9rem;
+}
+
+.business-user-management__grid--two {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.business-user-management__field {
+  display: grid;
+  gap: 0.45rem;
+}
+
+.business-user-management__field--full {
+  grid-column: 1 / -1;
+}
+
+.business-user-management__field span {
+  color: #4b5563;
+  font-size: 0.8rem;
+  font-weight: 700;
+}
+
+.business-user-management__field input,
+.business-user-management__field select {
+  width: 100%;
+  border: 1px solid #d1d5db;
+  border-radius: 6px;
+  background: #fff;
+  color: #111827;
+  font: inherit;
+  padding: 0.72rem 0.8rem;
+  outline: none;
+  transition: border-color 180ms ease, box-shadow 180ms ease, background-color 180ms ease;
+}
+
+.business-user-management__field input:focus,
+.business-user-management__field select:focus {
+  border-color: #9ca3af;
+  box-shadow: 0 0 0 3px rgba(156, 163, 175, 0.14);
+}
+
+.business-user-management__field input[readonly] {
+  background: #f9fafb;
+  color: #4b5563;
+}
+
+.business-user-management__inline-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.55rem;
+}
+
+.business-user-management__actions {
+  display: flex;
+  justify-content: flex-start;
+  gap: 0.75rem;
+}
+
+.business-user-management__primary {
+  min-height: 40px;
+  padding: 0.72rem 0.95rem;
+  border: 1px solid #111827;
+  border-radius: 6px;
+  background: #111827;
+  color: #ffffff;
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background-color 180ms ease, border-color 180ms ease, transform 180ms ease, box-shadow 180ms ease;
+}
+
+.business-user-management__primary:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 10px 18px rgba(17, 24, 39, 0.12);
+}
+
+.business-user-management__meta {
+  display: grid;
+  gap: 0.2rem;
+}
+
+.business-user-management__meta small {
+  color: #6b7280;
+}
+
+.business-user-management__table-wrap {
+  overflow-x: auto;
+  border: 1px solid #e5e7eb;
+  border-radius: 8px;
+  background: #ffffff;
+}
+
+.business-user-management__table {
+  width: 100%;
+  min-width: 880px;
+  border-collapse: collapse;
+}
+
+.business-user-management__table th,
+.business-user-management__table td {
+  padding: 0.95rem 1rem;
+  border-bottom: 1px solid #eef2f0;
+  text-align: left;
+}
+
+.business-user-management__table th {
+  color: #4b5563;
+  font-size: 0.74rem;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  background: #f9fafb;
+}
+
+.business-user-management__table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.business-user-management__table td {
+  color: #374151;
+  font-size: 0.9rem;
+}
+
+.business-user-management__table td strong {
+  color: #111827;
+}
+
+.business-user-management__status {
+  display: inline-flex;
+  align-items: center;
+  min-height: 1.95rem;
+  padding: 0.25rem 0.6rem;
+  border-radius: 999px;
+  font-size: 0.74rem;
+  font-weight: 700;
+}
+
+.business-user-management__status.is-active {
+  background: #ecfdf3;
+  color: #047857;
+}
+
+.business-user-management__status.is-pending {
+  background: #fff7ed;
+  color: #c2410c;
+}
+
+.business-user-management__status.is-leave {
+  background: #f3f4f6;
+  color: #4b5563;
+}
+
+.business-user-management__status.is-disabled {
+  background: #fef2f2;
+  color: #b91c1c;
+}
+
+.business-user-management__lead:hover,
+.business-user-management__panel:hover,
+.business-user-management__table-wrap:hover {
+  border-color: #c5cec8;
+  box-shadow: 0 8px 18px rgba(17, 24, 39, 0.04);
+}
+
+.business-permissions {
+  display: grid;
+  gap: 1.05rem;
+}
+
+.business-permissions__hero {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 1.1rem;
+  padding: 1.2rem 1.3rem;
+  border: 1px solid #d7dfda;
+  border-radius: 12px;
+  background: linear-gradient(180deg, #ffffff 0%, #f9fbfa 100%);
+}
+
+.business-permissions__hero-copy {
+  display: grid;
+  gap: 0.45rem;
+  max-width: 46rem;
+}
+
+.business-permissions__eyebrow {
+  margin: 0;
+  color: #4b5563;
+  font-size: 0.76rem;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.business-permissions__hero h2 {
+  margin: 0;
+  color: #111827;
+  font-size: clamp(1.4rem, 2vw, 1.9rem);
+}
+
+.business-permissions__hero p {
+  margin: 0;
+  color: #6b7280;
+  line-height: 1.65;
+}
+
+.business-permissions__hero-stats {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.55rem;
+}
+
+.business-permissions__hero-chip,
+.business-permissions__panel-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 1.8rem;
+  padding: 0.2rem 0.62rem;
+  border-radius: 999px;
+  border: 1px solid #e5e7eb;
+  background: #ffffff;
+  color: #374151;
+  font-size: 0.72rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.business-permissions__layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1rem;
+  align-items: start;
+}
+
+.business-permissions__panel {
+  display: grid;
+  gap: 0.85rem;
+  padding: 0.95rem;
+  border: 1px solid #d7dfda;
+  border-radius: 12px;
+  background: #ffffff;
+  transition: border-color 180ms ease, box-shadow 180ms ease;
+}
+
+.business-permissions__panel:hover,
+.business-permissions__hero:hover {
+  border-color: #c5cec8;
+  box-shadow: 0 8px 18px rgba(17, 24, 39, 0.04);
+}
+
+.business-permissions__panel-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 0.8rem;
+}
+
+.business-permissions__panel-label,
+.business-permissions__group-label {
+  margin: 0;
+  color: #4b5563;
+  font-size: 0.76rem;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.business-permissions__panel-head h3,
+.business-permissions__group-head h4 {
+  margin: 0.18rem 0 0;
+  color: #111827;
+  font-size: 1rem;
+}
+
+.business-permissions__role-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+  margin: 0.28rem 0 0;
+  color: #6b7280;
+  font-size: 0.82rem;
+  line-height: 1.45;
+}
+
+.business-permissions__role-meta span[aria-hidden='true'] {
+  font-size: 0;
+}
+
+.business-permissions__role-meta span[aria-hidden='true']::before {
+  content: '|';
+  font-size: 0.82rem;
+}
+
+.business-permissions__panel-tools {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.business-permissions__panel-actions {
+  display: inline-flex;
+  align-items: center;
+}
+
+.business-permissions__role-tag {
+  display: inline-flex;
+  align-items: center;
+  min-height: 1.85rem;
+  padding: 0.22rem 0.7rem;
+  border-radius: 999px;
+  border: 1px solid var(--role-color);
+  background: #ffffff;
+  color: #111827;
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+
+.business-permissions__menu {
+  position: relative;
+}
+
+.business-permissions__menu-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 2.1rem;
+  height: 2.1rem;
+  border: 1px solid #e5e7eb;
+  border-radius: 10px;
+  background: #ffffff;
+  color: #374151;
+  cursor: pointer;
+  transition: border-color 180ms ease, background-color 180ms ease, box-shadow 180ms ease, transform 180ms ease;
+}
+
+.business-permissions__menu-toggle:hover {
+  border-color: #d1d5db;
+  background: #f9fafb;
+  box-shadow: 0 10px 18px rgba(17, 24, 39, 0.08);
+  transform: translateY(-1px);
+}
+
+.business-permissions__menu-toggle i {
+  font-size: 1rem;
+}
+
+.business-permissions__menu-panel {
+  position: absolute;
+  top: calc(100% + 0.45rem);
+  right: 0;
+  z-index: 15;
+  width: min(92vw, 360px);
+  display: grid;
+  gap: 0.75rem;
+  padding: 0.85rem;
+  border: 1px solid #dbe2de;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.98);
+  box-shadow: 0 18px 34px rgba(17, 24, 39, 0.12);
+  backdrop-filter: blur(14px);
+}
+
+.business-permissions__menu-section {
+  display: grid;
+  gap: 0.55rem;
+}
+
+.business-permissions__menu-section + .business-permissions__menu-section {
+  padding-top: 0.75rem;
+  border-top: 1px solid #edf1ee;
+}
+
+.business-permissions__menu-section--summary {
+  gap: 0.28rem;
+}
+
+.business-permissions__menu-label {
+  margin: 0;
+  color: #4b5563;
+  font-size: 0.72rem;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.business-permissions__menu-section strong {
+  color: #111827;
+  font-size: 0.96rem;
+  line-height: 1.25;
+}
+
+.business-permissions__menu-section small {
+  color: #6b7280;
+  font-size: 0.8rem;
+  line-height: 1.45;
+}
+
+.business-permissions__menu-section-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+.business-permissions__menu-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.5rem;
+}
+
+.business-permissions__field {
+  display: grid;
+  gap: 0.35rem;
+}
+
+.business-permissions__field span {
+  color: #374151;
+  font-size: 0.78rem;
+  font-weight: 700;
+}
+
+.business-permissions__field input,
+.business-permissions__select {
+  width: 100%;
+  border: 1px solid #d1d5db;
+  border-radius: 10px;
+  background: #ffffff;
+  color: #111827;
+  font: inherit;
+  padding: 0.66rem 0.8rem;
+  outline: none;
+  transition: border-color 180ms ease, box-shadow 180ms ease;
+}
+
+.business-permissions__field input:focus,
+.business-permissions__select:focus {
+  border-color: #9ca3af;
+  box-shadow: 0 0 0 3px rgba(156, 163, 175, 0.14);
+}
+
+.business-permissions__controls {
+  display: grid;
+  gap: 0.75rem;
+}
+
+.business-permissions__control-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.75rem;
+}
+
+.business-permissions__field--stacked {
+  grid-column: 1 / -1;
+}
+
+.business-permissions__inline-action {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.business-permissions__inline-action input {
+  flex: 1 1 18rem;
+  min-width: 0;
+}
+
+.business-permissions__inline-action--compact {
+  gap: 0.45rem;
+}
+
+.business-permissions__inline-action--compact .business-permissions__action-save,
+.business-permissions__inline-action--compact .business-permissions__inline-button {
+  flex: 0 0 auto;
+}
+
+.business-permissions__select {
+  appearance: none;
+  background-image:
+    linear-gradient(45deg, transparent 50%, #6b7280 50%),
+    linear-gradient(135deg, #6b7280 50%, transparent 50%);
+  background-position:
+    calc(100% - 18px) calc(50% - 3px),
+    calc(100% - 12px) calc(50% - 3px);
+  background-size: 6px 6px, 6px 6px;
+  background-repeat: no-repeat;
+  padding-right: 2.5rem;
+}
+
+.business-permissions__primary,
+.business-permissions__secondary,
+.business-permissions__danger,
+.business-permissions__inline-button,
+.business-permissions__ghost-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 2rem;
+  padding: 0.4rem 0.78rem;
+  border-radius: 10px;
+  font: inherit;
+  font-size: 0.82rem;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  cursor: pointer;
+  transition: transform 180ms ease, background-color 180ms ease, border-color 180ms ease, box-shadow 180ms ease;
+}
+
+.business-permissions__primary {
+  border: 1px solid #1f2937;
+  background: #1f2937;
+  color: #ffffff;
+}
+
+.business-permissions__secondary {
+  border: 1px solid #d1d5db;
+  background: #ffffff;
+  color: #374151;
+}
+
+.business-permissions__danger {
+  border: 1px solid #e4e7ec;
+  background: #ffffff;
+  color: #b42318;
+}
+
+.business-permissions__inline-button {
+  flex: 0 0 auto;
+  border: 1px solid #d1d5db;
+  background: #ffffff;
+  color: #111827;
+  white-space: nowrap;
+}
+
+.business-permissions__ghost-button {
+  flex: 0 0 auto;
+  border: 1px solid #e5e7eb;
+  background: #f9fafb;
+  color: #4b5563;
+  white-space: nowrap;
+}
+
+.business-permissions__mode-button {
+  min-width: 5rem;
+}
+
+.business-permissions__mode-button.is-active {
+  border-color: #1f2937;
+  background: #1f2937;
+  color: #ffffff;
+}
+
+.business-permissions__action-delete {
+  min-width: 6.9rem;
+}
+
+.business-permissions__action-save {
+  min-width: 7.6rem;
+}
+
+.business-permissions__action-save.is-saved {
+  border-color: #d7dde5;
+  background: #eef1f5;
+  color: #4b5563;
+}
+
+.business-permissions__primary:hover,
+.business-permissions__secondary:hover,
+.business-permissions__danger:hover,
+.business-permissions__inline-button:hover,
+.business-permissions__ghost-button:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 10px 18px rgba(17, 24, 39, 0.08);
+}
+
+.business-permissions__action-save.is-saved:hover {
+  transform: none;
+  box-shadow: none;
+}
+
+.business-permissions__primary:disabled,
+.business-permissions__secondary:disabled,
+.business-permissions__danger:disabled,
+.business-permissions__inline-button:disabled,
+.business-permissions__ghost-button:disabled {
+  cursor: not-allowed;
+  opacity: 0.68;
+  transform: none;
+  box-shadow: none;
+}
+
+.business-permissions__action-save.is-saved:disabled {
+  opacity: 1;
+  border-color: #d7dde5;
+  background: #eef1f5;
+  color: #4b5563;
+}
+
+.business-permissions__save-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  margin: 0;
+  color: #1d4ed8;
+  font-size: 0.82rem;
+  font-weight: 700;
+}
+
+.business-permissions__save-state::before {
+  content: '';
+  width: 0.55rem;
+  height: 0.55rem;
+  border-radius: 999px;
+  background: currentColor;
+  flex-shrink: 0;
+}
+
+.business-permissions__save-state.is-unsaved {
+  color: #b45309;
+}
+
+.business-permissions__role-swatch {
+  width: 0.8rem;
+  height: 2.4rem;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.business-permissions__role-copy {
+  display: grid;
+  gap: 0.15rem;
+}
+
+.business-permissions__role-cell {
+  display: flex;
+  align-items: center;
+  gap: 0.8rem;
+}
+
+.business-permissions__role-copy strong {
+  color: #111827;
+}
+
+.business-permissions__role-copy small {
+  color: #6b7280;
+}
+
+.business-permissions__intro-copy {
+  margin: 0;
+  color: #6b7280;
+  font-size: 0.9rem;
+  line-height: 1.5;
+}
+
+.business-permissions__module-copy {
+  display: grid;
+  gap: 0.24rem;
+}
+
+.business-permissions__module-copy strong {
+  color: #111827;
+  font-size: 0.95rem;
+}
+
+.business-permissions__module-copy p {
+  margin: 0;
+  color: #6b7280;
+  line-height: 1.5;
+  font-size: 0.84rem;
+}
+
+.business-permissions__table-wrap {
+  overflow: auto;
+  border: 1px solid #e5e7eb;
+  border-radius: 12px;
+  background: #ffffff;
+}
+
+.business-permissions__table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  min-width: 100%;
+}
+
+.business-permissions__table th,
+.business-permissions__table td {
+  padding: 0.82rem 0.9rem;
+  border-bottom: 1px solid #edf1ef;
+  vertical-align: middle;
+  text-align: left;
+}
+
+.business-permissions__table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: #f8faf9;
+  color: #4b5563;
+  font-size: 0.74rem;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.business-permissions__table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.business-permissions__table-row {
+  transition: background-color 180ms ease;
+}
+
+.business-permissions__table-row:hover {
+  background: #fafcfb;
+}
+
+.business-permissions__table-row.is-muted {
+  background: #fcfcfd;
+}
+
+.business-permissions__table-row.is-active {
+  background: #eef5ff;
+}
+
+.business-permissions__table-row--role {
+  cursor: pointer;
+}
+
+.business-permissions__table--roles th:nth-child(2),
+.business-permissions__table--roles th:nth-child(3),
+.business-permissions__table--roles td:nth-child(2),
+.business-permissions__table--roles td:nth-child(3) {
+  width: 5.75rem;
+  text-align: center;
+}
+
+.business-permissions__table--matrix {
+  min-width: 860px;
+}
+
+.business-permissions__table--matrix th:nth-child(n + 3):nth-child(-n + 5),
+.business-permissions__table--matrix td:nth-child(n + 3):nth-child(-n + 5) {
+  text-align: center;
+  width: 5.4rem;
+}
+
+.business-permissions__section-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.42rem;
+  padding: 0.34rem 0.6rem;
+  border-radius: 999px;
+  border: 1px solid #d9e4dc;
+  background: #f8faf9;
+  color: #374151;
+  font-size: 0.74rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.business-permissions__switch {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+  cursor: pointer;
+}
+
+.business-permissions__switch-input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.business-permissions__switch-track {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 2.8rem;
+  height: 1.55rem;
+  padding: 0.12rem;
+  border: 1px solid #d1d5db;
+  border-radius: 999px;
+  background: #e5e7eb;
+  transition: background-color 180ms ease, border-color 180ms ease, opacity 180ms ease;
+}
+
+.business-permissions__switch-thumb {
+  width: 1.05rem;
+  height: 1.05rem;
+  border-radius: 999px;
+  background: #ffffff;
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.16);
+  transform: translateX(0);
+  transition: transform 180ms ease;
+}
+
+.business-permissions__switch-input:checked + .business-permissions__switch-track {
+  border-color: #0f766e;
+  background: #14b8a6;
+}
+
+.business-permissions__switch-input:checked + .business-permissions__switch-track .business-permissions__switch-thumb {
+  transform: translateX(1.2rem);
+}
+
+.business-permissions__switch-input:disabled + .business-permissions__switch-track {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.business-permissions__status-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 2rem;
+  padding: 0.26rem 0.7rem;
+  border-radius: 999px;
+  background: #eff6ff;
+  color: #1d4ed8;
+  font-size: 0.75rem;
+  font-weight: 700;
+  line-height: 1.35;
+}
+
+.business-permissions__status-pill.is-hidden {
+  background: #f3f4f6;
+  color: #6b7280;
+}
+
+.business-permissions__status-pill.is-full {
+  background: #ecfdf3;
+  color: #047857;
 }
 
 .business-applicants {
@@ -5120,6 +11443,497 @@ onBeforeUnmount(() => {
   align-content: start;
 }
 
+.business-interview-scheduling {
+  display: grid;
+  gap: 1rem;
+}
+
+.business-interview-scheduling__header,
+.business-interview-scheduling__card {
+  padding: 1rem 1.1rem;
+  border: 1px solid #d6ddd8;
+  border-radius: 10px;
+  background: #ffffff;
+}
+
+.business-interview-scheduling__header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 1rem;
+}
+
+.business-interview-scheduling__header-copy {
+  display: grid;
+  gap: 0.4rem;
+}
+
+.business-interview-scheduling__kicker,
+.business-interview-scheduling__card-kicker {
+  color: #6b7280;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.business-interview-scheduling__header h2,
+.business-interview-scheduling__card h3,
+.business-interview-scheduling__calendar-head h3,
+.business-interview-scheduling__day-list h4 {
+  margin: 0;
+  color: #111827;
+}
+
+.business-interview-scheduling__header p,
+.business-interview-scheduling__card-head p,
+.business-interview-scheduling__calendar-caption,
+.business-interview-scheduling__day-empty {
+  margin: 0;
+  color: #6b7280;
+  line-height: 1.55;
+}
+
+.business-interview-scheduling__header-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.75rem;
+  align-items: center;
+}
+
+.business-interview-scheduling__stat-strip {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.business-interview-scheduling__stat-strip span {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2rem;
+  padding: 0.25rem 0.7rem;
+  border-radius: 999px;
+  background: #f3f4f6;
+  color: #374151;
+  font-size: 0.76rem;
+  font-weight: 700;
+}
+
+.business-interview-scheduling__link-btn,
+.business-interview-scheduling__refresh,
+.business-interview-scheduling__submit,
+.business-interview-scheduling__reset,
+.business-interview-scheduling__calendar-nav button {
+  min-height: 40px;
+  border-radius: 8px;
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background-color 180ms ease, border-color 180ms ease, color 180ms ease, transform 180ms ease, box-shadow 180ms ease;
+}
+
+.business-interview-scheduling__link-btn,
+.business-interview-scheduling__submit {
+  border: 1px solid #111827;
+  background: #111827;
+  color: #ffffff;
+}
+
+.business-interview-scheduling__refresh,
+.business-interview-scheduling__reset,
+.business-interview-scheduling__calendar-nav button {
+  border: 1px solid #d1d5db;
+  background: #ffffff;
+  color: #374151;
+}
+
+.business-interview-scheduling__link-btn,
+.business-interview-scheduling__refresh,
+.business-interview-scheduling__submit,
+.business-interview-scheduling__reset {
+  padding: 0.72rem 0.95rem;
+}
+
+.business-interview-scheduling__layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.18fr) minmax(320px, 0.9fr);
+  gap: 1rem;
+}
+
+.business-interview-scheduling__main,
+.business-interview-scheduling__card {
+  display: grid;
+  gap: 1rem;
+}
+
+.business-interview-scheduling__card-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 1rem;
+}
+
+.business-interview-scheduling__fieldset {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-inline-size: 0;
+}
+
+.business-interview-scheduling__form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1rem;
+}
+
+.business-interview-scheduling__field {
+  display: grid;
+  gap: 0.45rem;
+}
+
+.business-interview-scheduling__field--full,
+.business-interview-scheduling__field-hint,
+.business-interview-scheduling__actions {
+  grid-column: 1 / -1;
+}
+
+.business-interview-scheduling__field span {
+  color: #4b5563;
+  font-size: 0.78rem;
+  font-weight: 700;
+}
+
+.business-interview-scheduling__field input,
+.business-interview-scheduling__field select,
+.business-interview-scheduling__field textarea {
+  width: 100%;
+  padding: 0.78rem 0.82rem;
+  border: 1px solid #d1d5db;
+  border-radius: 8px;
+  background: #ffffff;
+  color: #111827;
+  font: inherit;
+  outline: none;
+  transition: border-color 180ms ease, box-shadow 180ms ease, background-color 180ms ease;
+}
+
+.business-interview-scheduling__field textarea {
+  resize: vertical;
+  min-height: 96px;
+}
+
+.business-interview-scheduling__field input:focus,
+.business-interview-scheduling__field select:focus,
+.business-interview-scheduling__field textarea:focus {
+  border-color: #9ca3af;
+  box-shadow: 0 0 0 3px rgba(156, 163, 175, 0.14);
+}
+
+.business-interview-scheduling__field-hint,
+.business-interview-scheduling__error {
+  padding: 0.8rem 0.9rem;
+  border-radius: 8px;
+  font-size: 0.9rem;
+  line-height: 1.55;
+}
+
+.business-interview-scheduling__field-hint.is-warning {
+  border: 1px solid #fed7aa;
+  background: #fff7ed;
+  color: #9a3412;
+}
+
+.business-interview-scheduling__error {
+  margin: 0;
+  border: 1px solid #fecaca;
+  background: #fef2f2;
+  color: #b91c1c;
+}
+
+.business-interview-scheduling__actions {
+  display: flex;
+  gap: 0.75rem;
+  padding-top: 0.25rem;
+}
+
+.business-interview-scheduling__calendar-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 1rem;
+}
+
+.business-interview-scheduling__calendar-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.business-interview-scheduling__calendar-nav strong {
+  color: #111827;
+  font-size: 0.95rem;
+}
+
+.business-interview-scheduling__calendar-nav button {
+  width: 2.5rem;
+  min-width: 2.5rem;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.business-interview-scheduling__calendar-grid {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 0.45rem;
+}
+
+.business-interview-scheduling__calendar-grid--week span {
+  padding: 0.2rem 0;
+  color: #6b7280;
+  font-size: 0.78rem;
+  font-weight: 700;
+  text-align: center;
+}
+
+.business-interview-scheduling__day-cell {
+  min-height: 74px;
+  padding: 0.65rem 0.5rem;
+  border: 1px solid #e5e7eb;
+  border-radius: 10px;
+  background: #f9fafb;
+  color: #111827;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  align-items: flex-start;
+  cursor: pointer;
+  transition: transform 180ms ease, border-color 180ms ease, background-color 180ms ease, box-shadow 180ms ease;
+}
+
+.business-interview-scheduling__day-number {
+  font-weight: 700;
+}
+
+.business-interview-scheduling__day-cell small {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.45rem;
+  min-height: 1.45rem;
+  padding: 0 0.35rem;
+  border-radius: 999px;
+  background: #dbeafe;
+  color: #1d4ed8;
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+
+.business-interview-scheduling__day-cell.is-muted {
+  color: #9ca3af;
+  background: #fbfbfc;
+}
+
+.business-interview-scheduling__day-cell.is-today {
+  border-color: #93c5fd;
+}
+
+.business-interview-scheduling__day-cell.is-selected {
+  border-color: #111827;
+  background: #ffffff;
+  box-shadow: 0 10px 18px rgba(17, 24, 39, 0.08);
+}
+
+.business-interview-scheduling__day-cell.is-past {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.business-interview-scheduling__day-list {
+  display: grid;
+  gap: 0.85rem;
+  padding-top: 0.4rem;
+  border-top: 1px solid #eef2f0;
+}
+
+.business-interview-scheduling__day-list ul {
+  display: grid;
+  gap: 0.65rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.business-interview-scheduling__day-list li {
+  display: grid;
+  gap: 0.2rem;
+  padding: 0.85rem 0.9rem;
+  border: 1px solid #e5e7eb;
+  border-radius: 8px;
+  background: #f9fafb;
+}
+
+.business-interview-scheduling__day-list li strong {
+  color: #111827;
+}
+
+.business-interview-scheduling__day-list li span {
+  color: #6b7280;
+}
+
+.business-interview-scheduling__link-btn:hover,
+.business-interview-scheduling__refresh:hover,
+.business-interview-scheduling__submit:hover,
+.business-interview-scheduling__reset:hover,
+.business-interview-scheduling__calendar-nav button:hover,
+.business-interview-scheduling__day-cell:hover:not(:disabled) {
+  transform: translateY(-1px);
+}
+
+.business-interview-scheduling__link-btn:hover,
+.business-interview-scheduling__submit:hover {
+  box-shadow: 0 10px 18px rgba(17, 24, 39, 0.12);
+}
+
+.business-interview-scheduling__refresh:hover,
+.business-interview-scheduling__reset:hover,
+.business-interview-scheduling__calendar-nav button:hover {
+  background: #f9fafb;
+}
+
+.business-interview-scheduling__refresh:disabled,
+.business-interview-scheduling__submit:disabled,
+.business-interview-scheduling__reset:disabled,
+.business-interview-scheduling__calendar-nav button:disabled,
+.business-interview-scheduling__day-cell:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+  transform: none;
+  box-shadow: none;
+}
+
+.business-interview-status {
+  display: grid;
+  gap: 1rem;
+}
+
+.business-interview-status__panel {
+  display: grid;
+  gap: 1rem;
+}
+
+.business-interview-status__applicant,
+.business-interview-status__stage {
+  display: grid;
+  gap: 0.2rem;
+}
+
+.business-interview-status__applicant strong,
+.business-interview-status__stage strong {
+  color: #111827;
+}
+
+.business-interview-status__applicant span,
+.business-interview-status__applicant small,
+.business-interview-status__stage span {
+  color: #6b7280;
+}
+
+.business-interview-status__applicant small {
+  font-size: 0.78rem;
+}
+
+.business-interview-status__badge {
+  display: inline-flex;
+  align-items: center;
+  min-height: 1.9rem;
+  padding: 0.2rem 0.7rem;
+  border-radius: 999px;
+  background: #f3f4f6;
+  color: #374151;
+  font-size: 0.76rem;
+  font-weight: 700;
+}
+
+.business-interview-status__badge.is-ready {
+  background: #ecfdf3;
+  color: #047857;
+}
+
+.business-interview-status__badge.is-scheduled {
+  background: #dbeafe;
+  color: #1d4ed8;
+}
+
+.business-interview-status__badge.is-completed {
+  background: #eef2ff;
+  color: #4338ca;
+}
+
+.business-interview-status__badge.is-pending {
+  background: #fff7ed;
+  color: #c2410c;
+}
+
+.business-interview-status__badge.is-blocked {
+  background: #fef2f2;
+  color: #b91c1c;
+}
+
+.business-interview-status__empty {
+  display: grid;
+  gap: 0.4rem;
+  padding: 1rem;
+  border: 1px dashed #d1d5db;
+  border-radius: 8px;
+  background: #f9fafb;
+}
+
+.business-interview-status__empty strong {
+  color: #111827;
+}
+
+.business-interview-status__empty p {
+  margin: 0;
+  color: #6b7280;
+  line-height: 1.5;
+}
+
+.business-assessment-management {
+  display: grid;
+  gap: 1.15rem;
+}
+
+.business-assessment-management__tabs {
+  display: inline-flex;
+  width: fit-content;
+  gap: 0.45rem;
+  padding: 0.35rem;
+  border-radius: 8px;
+  background: #f3f4f6;
+}
+
+.business-assessment-management__tab {
+  min-height: 38px;
+  padding: 0.6rem 0.9rem;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #4b5563;
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background-color 180ms ease, color 180ms ease, transform 180ms ease, box-shadow 180ms ease;
+}
+
+.business-assessment-management__tab.is-active {
+  background: #111827;
+  color: #ffffff;
+  box-shadow: 0 10px 18px rgba(17, 24, 39, 0.12);
+}
+
 .business-template-builder {
   display: grid;
   grid-template-columns: minmax(0, 1.2fr) minmax(320px, 0.88fr);
@@ -5129,6 +11943,40 @@ onBeforeUnmount(() => {
 .business-template-builder__editor {
   display: grid;
   gap: 0.85rem;
+}
+
+.business-assessment-management .business-template-builder__fieldset {
+  display: grid;
+  gap: 1.15rem;
+}
+
+.business-assessment-builder__bar {
+  display: grid;
+  grid-template-columns: minmax(220px, 1fr) auto auto;
+  gap: 1rem;
+  align-items: end;
+  padding: 0.2rem 0 0.35rem;
+}
+
+.business-assessment-builder__picker {
+  min-width: 0;
+}
+
+.business-assessment-builder__bar-status {
+  display: grid;
+  gap: 0.2rem;
+  align-self: center;
+}
+
+.business-assessment-builder__bar-status span {
+  color: #111827;
+  font-size: 0.85rem;
+  font-weight: 700;
+}
+
+.business-assessment-builder__bar-status small {
+  color: #6b7280;
+  font-size: 0.76rem;
 }
 
 .business-template-builder__hero {
@@ -5142,6 +11990,13 @@ onBeforeUnmount(() => {
   background: #ffffff;
   color: #1f2937;
   transition: border-color 180ms ease, box-shadow 180ms ease, background-color 180ms ease;
+}
+
+.business-template-builder__hero-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 0.85rem;
 }
 
 .business-template-builder__eyebrow {
@@ -5179,8 +12034,14 @@ onBeforeUnmount(() => {
   transition: background-color 180ms ease, border-color 180ms ease, transform 180ms ease, box-shadow 180ms ease;
 }
 
+.business-template-builder__publish--secondary {
+  background: #ffffff;
+  color: #374151;
+  border-color: #d1d5db;
+}
+
 .business-template-builder__card {
-  padding: 1rem;
+  padding: 1.15rem 1.2rem;
   border: 1px solid #d6ddd8;
   border-radius: 8px;
   background: #ffffff;
@@ -5191,6 +12052,12 @@ onBeforeUnmount(() => {
 .business-template-builder__question,
 .business-template-builder__toolbar {
   display: grid;
+  gap: 0.95rem;
+}
+
+.business-template-builder__field-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 0.95rem;
 }
 
@@ -5210,6 +12077,7 @@ onBeforeUnmount(() => {
 
 .business-template-builder__field input,
 .business-template-builder__field textarea,
+.business-template-builder__field select,
 .business-template-builder__select-wrap select,
 .business-template-builder__option-row input {
   width: 100%;
@@ -5226,6 +12094,35 @@ onBeforeUnmount(() => {
 .business-template-builder__field textarea {
   resize: vertical;
   min-height: 96px;
+}
+
+.business-assessment-builder__workspace {
+  display: grid;
+  gap: 1.15rem;
+}
+
+.business-template-builder__option-add,
+.business-template-builder__option-remove {
+  min-height: 38px;
+  padding: 0.62rem 0.85rem;
+  border: 1px solid #d1d5db;
+  border-radius: 6px;
+  background: #ffffff;
+  color: #374151;
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background-color 180ms ease, border-color 180ms ease, color 180ms ease, transform 180ms ease, box-shadow 180ms ease;
+}
+
+.business-assessment-builder__toolbar {
+  display: flex;
+  align-items: end;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 1rem 0;
+  border-top: 1px solid #eef2f0;
+  border-bottom: 1px solid #eef2f0;
 }
 
 .business-template-builder__toolbar {
@@ -5279,7 +12176,7 @@ onBeforeUnmount(() => {
 
 .business-template-builder__questions {
   display: grid;
-  gap: 1rem;
+  gap: 1.15rem;
 }
 
 .business-template-question-enter-active,
@@ -5311,7 +12208,7 @@ onBeforeUnmount(() => {
   justify-content: space-between;
   gap: 0.8rem;
   align-items: center;
-  padding-bottom: 0.15rem;
+  padding-bottom: 0.55rem;
   border-bottom: 1px solid #eef2f0;
 }
 
@@ -5357,9 +12254,17 @@ onBeforeUnmount(() => {
   gap: 0.7rem;
 }
 
+.business-template-builder__option-actions {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.7rem;
+  margin-bottom: 0.15rem;
+}
+
 .business-template-builder__option-row {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-columns: auto minmax(0, 1fr) auto;
   gap: 0.65rem;
   align-items: center;
 }
@@ -5367,6 +12272,26 @@ onBeforeUnmount(() => {
 .business-template-builder__option-row i {
   color: #6b7280;
   font-size: 0.95rem;
+}
+
+.business-template-builder__answer-marker {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.business-template-builder__answer-marker input {
+  margin: 0;
+  accent-color: #111827;
+  cursor: pointer;
+}
+
+.business-template-builder__option-add {
+  color: #111827;
+}
+
+.business-template-builder__option-remove {
+  justify-self: start;
 }
 
 .business-template-builder__scale {
@@ -5441,6 +12366,41 @@ onBeforeUnmount(() => {
 .business-template-preview__form {
   display: grid;
   gap: 1rem;
+}
+
+.business-assessment-builder__preview-note {
+  margin-top: 0.7rem !important;
+  padding: 0.8rem 0.9rem;
+  border-radius: 6px;
+  background: #f9fafb;
+  border: 1px dashed #d1d5db;
+}
+
+.business-template-preview__details {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0.75rem;
+}
+
+.business-template-preview__detail {
+  display: grid;
+  gap: 0.4rem;
+  padding: 0.9rem 1rem;
+  border-radius: 8px;
+  border: 1px solid #d6ddd8;
+  background: #ffffff;
+}
+
+.business-template-preview__detail span {
+  color: #6b7280;
+  font-size: 0.75rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+
+.business-template-preview__detail strong {
+  color: #111827;
 }
 
 .business-template-preview__header,
@@ -5567,15 +12527,26 @@ onBeforeUnmount(() => {
   opacity: 0.72;
 }
 
+.business-template-preview__footer-copy {
+  margin: 0.65rem 0 0;
+  color: #6b7280;
+  font-size: 0.82rem;
+  line-height: 1.5;
+  text-align: center;
+}
+
 .business-template-builder__card:hover,
 .business-template-preview__header:hover,
 .business-template-preview__question:hover,
+.business-template-preview__detail:hover,
 .business-template-preview__shell:hover {
   border-color: #c5cec8;
   box-shadow: 0 8px 18px rgba(17, 24, 39, 0.04);
 }
 
 .business-template-builder__publish:hover,
+.business-template-builder__option-add:hover,
+.business-template-builder__option-remove:hover,
 .business-template-builder__add:hover,
 .business-template-builder__remove:hover,
 .business-template-preview__rating button:hover,
@@ -5584,23 +12555,235 @@ onBeforeUnmount(() => {
 }
 
 .business-template-builder__publish:hover,
+.business-template-builder__option-add:hover,
 .business-template-builder__add:hover,
 .business-template-preview__footer button:hover {
   box-shadow: 0 10px 18px rgba(17, 24, 39, 0.12);
 }
 
-.business-template-builder__remove:hover {
+.business-template-builder__remove:hover,
+.business-template-builder__publish--secondary:hover,
+.business-template-builder__option-add:hover,
+.business-template-builder__option-remove:hover {
   background: #f9fafb;
 }
 
 .business-template-builder__field input:focus,
 .business-template-builder__field textarea:focus,
+.business-template-builder__field select:focus,
 .business-template-builder__select-wrap select:focus,
 .business-template-builder__option-row input:focus,
+.business-template-builder__answer-marker input:focus,
 .business-template-preview__question input:focus,
-.business-template-preview__question textarea:focus {
+.business-template-preview__question textarea:focus,
+.business-assign-templates__select:focus {
   border-color: #9ca3af;
   box-shadow: 0 0 0 3px rgba(156, 163, 175, 0.14);
+}
+
+.business-assign-templates {
+  display: grid;
+  gap: 1rem;
+}
+
+.business-assign-templates__header,
+.business-assign-templates__panel {
+  padding: 1rem;
+  border: 1px solid #d6ddd8;
+  border-radius: 8px;
+  background: #ffffff;
+}
+
+.business-assign-templates__header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 1rem;
+}
+
+.business-assign-templates__eyebrow {
+  margin: 0 0 0.35rem;
+  color: #6b7280;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.business-assign-templates__header h2 {
+  margin: 0;
+  color: #111827;
+  font-size: clamp(1.2rem, 1.8vw, 1.55rem);
+}
+
+.business-assign-templates__header p {
+  margin: 0.45rem 0 0;
+  color: #6b7280;
+  line-height: 1.55;
+}
+
+.business-assign-templates__summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.55rem;
+}
+
+.business-assign-templates__summary span,
+.business-assign-templates__status {
+  display: inline-flex;
+  align-items: center;
+  min-height: 2rem;
+  padding: 0.25rem 0.7rem;
+  border-radius: 999px;
+  background: #f3f4f6;
+  color: #374151;
+  font-size: 0.76rem;
+  font-weight: 700;
+}
+
+.business-assign-templates__status.is-assigned {
+  background: #ecfdf3;
+  color: #047857;
+}
+
+.business-assign-templates__tabs {
+  display: inline-flex;
+  width: fit-content;
+  gap: 0.45rem;
+  padding: 0.35rem;
+  border-radius: 8px;
+  background: #f3f4f6;
+}
+
+.business-assign-templates__tab {
+  min-height: 38px;
+  padding: 0.6rem 0.9rem;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #4b5563;
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background-color 180ms ease, color 180ms ease, transform 180ms ease, box-shadow 180ms ease;
+}
+
+.business-assign-templates__tab.is-active {
+  background: #111827;
+  color: #ffffff;
+  box-shadow: 0 10px 18px rgba(17, 24, 39, 0.12);
+}
+
+.business-assign-templates__table-wrap {
+  overflow-x: auto;
+  border: 1px solid #e5e7eb;
+  border-radius: 8px;
+}
+
+.business-assign-templates__table {
+  width: 100%;
+  border-collapse: collapse;
+  min-width: 760px;
+}
+
+.business-assign-templates__table th,
+.business-assign-templates__table td {
+  padding: 0.95rem 1rem;
+  border-bottom: 1px solid #eef2f0;
+  text-align: left;
+  vertical-align: middle;
+}
+
+.business-assign-templates__table th {
+  background: #f9fafb;
+  color: #4b5563;
+  font-size: 0.78rem;
+  font-weight: 700;
+}
+
+.business-assign-templates__table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.business-assign-templates__table td {
+  color: #374151;
+}
+
+.business-assign-templates__applicant {
+  display: grid;
+  gap: 0.2rem;
+}
+
+.business-assign-templates__applicant strong {
+  color: #111827;
+}
+
+.business-assign-templates__applicant span {
+  color: #6b7280;
+  font-size: 0.82rem;
+}
+
+.business-assign-templates__select,
+.business-assign-templates__action {
+  min-height: 38px;
+  border-radius: 6px;
+  font: inherit;
+}
+
+.business-assign-templates__select {
+  width: 100%;
+  min-width: 190px;
+  padding: 0.65rem 0.8rem;
+  border: 1px solid #d1d5db;
+  background: #ffffff;
+  color: #111827;
+}
+
+.business-assign-templates__action {
+  padding: 0.65rem 0.9rem;
+  border: 1px solid #111827;
+  background: #111827;
+  color: #ffffff;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background-color 180ms ease, transform 180ms ease, box-shadow 180ms ease;
+}
+
+.business-assign-templates__action:hover,
+.business-assign-templates__tab:hover,
+.business-assessment-management__tab:hover {
+  transform: translateY(-1px);
+}
+
+.business-assign-templates__action:hover {
+  box-shadow: 0 10px 18px rgba(17, 24, 39, 0.12);
+}
+
+.business-assign-templates__select:disabled,
+.business-assign-templates__action:disabled {
+  cursor: not-allowed;
+  opacity: 0.65;
+  box-shadow: none;
+  transform: none;
+}
+
+.business-assign-templates__empty {
+  display: grid;
+  gap: 0.4rem;
+  padding: 1rem;
+  border: 1px dashed #d1d5db;
+  border-radius: 8px;
+  background: #f9fafb;
+}
+
+.business-assign-templates__empty strong {
+  color: #111827;
+}
+
+.business-assign-templates__empty p {
+  margin: 0;
+  color: #6b7280;
+  line-height: 1.5;
 }
 
 .business-profile__header {
@@ -7406,19 +14589,27 @@ onBeforeUnmount(() => {
 
   .business-summary,
   .business-results,
+  .business-interview-scheduling__layout,
   .business-dashboard-analytics__progress,
   .business-dashboard-analytics__grid,
   .business-pricing,
   .business-applicants__highlights,
   .business-applicants__grid,
+  .business-permissions__layout,
   .business-template-builder,
+  .business-job-post__shell,
   .business-job-post__highlights,
-  .business-job-post__grid {
+  .business-job-post__grid--two,
+  .business-job-post__grid--three,
+  .business-job-post__preview-meta,
+  .business-job-post__preview-grid,
+  .business-job-post__preview-summary {
     grid-template-columns: 1fr;
   }
 
   .business-profile__grid,
-  .business-profile__form {
+  .business-profile__form,
+  .business-user-management__grid--two {
     grid-template-columns: 1fr;
   }
 
@@ -7443,13 +14634,35 @@ onBeforeUnmount(() => {
     grid-template-columns: 1fr;
   }
 
+  .business-assessment-builder__bar,
+  .business-assessment-builder__toolbar {
+    grid-template-columns: 1fr;
+    display: grid;
+  }
+
   .business-template-builder__toolbar-actions {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .business-template-builder__field-grid,
+  .business-interview-scheduling__form-grid,
+  .business-template-preview__details {
+    grid-template-columns: 1fr;
+  }
+
+  .business-interview-scheduling__header,
+  .business-assign-templates__header {
     flex-direction: column;
     align-items: stretch;
   }
 
   .business-template-builder__select-wrap {
     min-width: 0;
+  }
+
+  .business-job-post__live-preview {
+    position: static;
   }
 
   .business-payment__steps {
@@ -7467,13 +14680,31 @@ onBeforeUnmount(() => {
 }
 
 @media (max-width: 720px) {
+  .business-toast {
+    top: 50%;
+    left: 50%;
+    width: min(calc(100vw - 1.5rem), 32rem);
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .business-toast__actions {
+    grid-column: 1 / -1;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    padding-left: 3.2rem;
+  }
+
   .business-subscription-overview,
   .business-pricing-header,
   .business-navbar,
   .business-applicants__lead,
+  .business-interview-scheduling__header-actions,
+  .business-interview-scheduling__calendar-head,
   .business-hero,
   .business-template-builder__hero,
   .business-job-post__lead,
+  .business-user-management__lead,
+  .business-permissions__hero,
   .business-profile__header,
   .business-profile__actions {
     flex-direction: column;
@@ -7484,12 +14715,110 @@ onBeforeUnmount(() => {
     padding: 1rem;
   }
 
+  .business-interview-scheduling__actions,
+  .business-template-builder__hero-actions,
+  .business-template-builder__option-actions,
+  .business-assessment-builder__toolbar {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .business-assessment-management__tabs,
+  .business-assign-templates__tabs {
+    width: 100%;
+    display: grid;
+    grid-template-columns: 1fr;
+  }
+
+  .business-template-builder__option-row {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+
+  .business-template-builder__option-remove {
+    grid-column: 2;
+  }
+
   .business-payment__actions {
     flex-direction: column;
   }
 
   .business-guide__actions {
     flex-direction: column;
+  }
+
+  .business-job-post__panel-head,
+  .business-job-post__posted-top,
+  .business-job-post__preview-head {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+
+  .business-job-post__preview-main {
+    grid-template-columns: 1fr;
+  }
+
+  .business-permissions__inline-action {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .business-permissions__panel-head,
+  .business-permissions__hero-stats,
+  .business-permissions__panel-tools,
+  .business-permissions__menu-section-head {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .business-permissions__panel-actions,
+  .business-permissions__mode-button {
+    width: 100%;
+  }
+
+  .business-permissions__control-grid,
+  .business-permissions__menu-actions {
+    grid-template-columns: 1fr;
+  }
+
+  .business-permissions__inline-action--compact .business-permissions__action-save,
+  .business-permissions__inline-action--compact .business-permissions__action-delete,
+  .business-permissions__inline-action--compact .business-permissions__inline-button {
+    width: 100%;
+  }
+
+  .business-permissions__menu {
+    width: 100%;
+  }
+
+  .business-permissions__menu-panel {
+    left: 0;
+    right: 0;
+    width: 100%;
+  }
+
+  .business-user-management__lead-meta,
+  .business-user-management__inline-meta,
+  .business-user-management__actions {
+    justify-content: flex-start;
+  }
+
+  .business-job-post__posted-row {
+    grid-template-columns: 1fr;
+  }
+
+  .business-job-post__posted-metric,
+  .business-job-post__posted-side {
+    min-width: 0;
+  }
+
+  .business-job-post__posted-actions {
+    justify-self: start;
+  }
+
+  .business-job-post__menu-panel {
+    left: 0;
+    right: auto;
+    width: min(14rem, calc(100vw - 3rem));
   }
 
   .business-payment__panel--success {
