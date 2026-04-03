@@ -920,6 +920,32 @@ export const getStoredAuthUser = () => {
   }
 }
 
+export const getStoredAuthToken = () => localStorage.getItem('authToken') || ''
+
+export const doesStoredSessionMatchFirebaseUser = async (storedUser = null) => {
+  await waitForAuthReady()
+
+  const firebaseUid = text(auth.currentUser?.uid)
+  const resolvedStoredUser = storedUser || getStoredAuthUser()
+  const storedUid = text(resolvedStoredUser?.uid || resolvedStoredUser?.id)
+
+  if (!firebaseUid || !storedUid) return false
+
+  return firebaseUid === storedUid
+}
+
+export const recordSystemActivity = async () => null
+
+export const subscribeToActivityLogs = (handleNext, handleError) => {
+  try {
+    if (typeof handleNext === 'function') handleNext([])
+  } catch (error) {
+    if (typeof handleError === 'function') handleError(error)
+  }
+
+  return () => {}
+}
+
 const syncStoredAuthUserWithProfile = (profile) => {
   if (!profile?.id) return null
 
@@ -2144,6 +2170,11 @@ export const updateDeletedUserArchiveState = async (historyId, archived) => {
   await updateDoc(getDeletedUserHistoryDocRef(historyId), {
     archived: archived === true,
   })
+}
+
+export const deleteDeletedUserHistoryRecord = async (historyId) => {
+  await waitForAuthReady()
+  await deleteDoc(getDeletedUserHistoryDocRef(historyId))
 }
 
 export const restoreDeletedUserHistoryRecord = async (historyId) => {

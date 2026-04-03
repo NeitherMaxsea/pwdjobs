@@ -248,21 +248,53 @@ const toWorkspaceUserCollectionRecord = (profile) => {
 
 const assertAdminRequest = async (request) => {
   const requesterUid = text(request?.auth?.uid)
+  const requesterToken = request?.auth?.token || {}
+  const requesterEmail = normalizeEmail(requesterToken.email)
+  const tokenRole = getRoleFromValue(
+    requesterToken.role || requesterToken.user_role || requesterToken.accountType,
+  )
 
   if (!requesterUid) {
     throw new HttpsError('unauthenticated', 'Sign in as an admin before deleting accounts.')
   }
 
   const requesterSnapshot = await db.collection(USERS_COLLECTION).doc(requesterUid).get()
-  const requesterRole = getRoleFromValue(requesterSnapshot.data()?.role)
+  let requesterRole = getRoleFromValue(
+    requesterSnapshot.data()?.role
+    || requesterSnapshot.data()?.user_role
+    || requesterSnapshot.data()?.accountType,
+  )
 
-  if (!ADMIN_ROLES.has(requesterRole)) {
+  if (!requesterRole && requesterEmail) {
+    const requesterEmailSnapshot = await db
+      .collection(USERS_COLLECTION)
+      .where('email', '==', requesterEmail)
+      .limit(1)
+      .get()
+
+    if (!requesterEmailSnapshot.empty) {
+      const requesterEmailProfile = requesterEmailSnapshot.docs[0].data() || {}
+      requesterRole = getRoleFromValue(
+        requesterEmailProfile.role
+        || requesterEmailProfile.user_role
+        || requesterEmailProfile.accountType,
+      )
+    }
+  }
+
+  const hasAdminTokenClaim =
+    requesterToken.admin === true
+    || requesterToken.is_admin === true
+    || requesterToken.system_admin === true
+    || ADMIN_ROLES.has(tokenRole)
+
+  if (!ADMIN_ROLES.has(requesterRole) && !hasAdminTokenClaim) {
     throw new HttpsError('permission-denied', 'Only admins can delete managed accounts.')
   }
 
   return {
     requesterUid,
-    requesterRole,
+    requesterRole: requesterRole || tokenRole || 'admin',
   }
 }
 
@@ -1745,6 +1777,58 @@ const restoreDeletedManagedAccountHandler = async (rawData, request) => {
   }
 }
 
+const updateDeletedUserHistoryArchiveStateHandler = async (rawData, request) => {
+  const { requesterUid, requesterRole } = await assertAdminRequest(request)
+  const targetUid = text(rawData?.uid)
+
+  if (!targetUid) {
+    throw new HttpsError('invalid-argument', 'A valid deleted history id is required.')
+  }
+
+  const deletedHistoryDocRef = db.collection(DELETED_USER_HISTORY_COLLECTION).doc(targetUid)
+  const deletedHistorySnapshot = await deletedHistoryDocRef.get()
+
+  if (!deletedHistorySnapshot.exists) {
+    throw new HttpsError('not-found', 'Deleted user history was not found.')
+  }
+
+  await deletedHistoryDocRef.set({
+    archived: rawData?.archived === true,
+    archive_updated_at: admin.firestore.FieldValue.serverTimestamp(),
+    archive_updated_by: requesterUid,
+    archive_updated_by_role: requesterRole,
+  }, { merge: true })
+
+  return {
+    updated: true,
+    uid: targetUid,
+    archived: rawData?.archived === true,
+  }
+}
+
+const deleteDeletedUserHistoryRecordHandler = async (rawData, request) => {
+  await assertAdminRequest(request)
+  const targetUid = text(rawData?.uid)
+
+  if (!targetUid) {
+    throw new HttpsError('invalid-argument', 'A valid deleted history id is required.')
+  }
+
+  const deletedHistoryDocRef = db.collection(DELETED_USER_HISTORY_COLLECTION).doc(targetUid)
+  const deletedHistorySnapshot = await deletedHistoryDocRef.get()
+
+  if (!deletedHistorySnapshot.exists) {
+    throw new HttpsError('not-found', 'Deleted user history was not found.')
+  }
+
+  await deletedHistoryDocRef.delete()
+
+  return {
+    deleted: true,
+    uid: targetUid,
+  }
+}
+
 exports.sendEmployerRegistrationOtp = onCall(publicCallableOptions, async (request) =>
   sendEmployerRegistrationOtpHandler(request.data))
 
@@ -1777,6 +1861,12 @@ exports.deleteManagedAccount = onCall(publicCallableOptions, async (request) =>
 
 exports.restoreDeletedManagedAccount = onCall(publicCallableOptions, async (request) =>
   restoreDeletedManagedAccountHandler(request.data, request))
+
+exports.updateDeletedUserHistoryArchiveState = onCall(async (request) =>
+  updateDeletedUserHistoryArchiveStateHandler(request.data, request))
+
+exports.deleteDeletedUserHistoryRecord = onCall(async (request) =>
+  deleteDeletedUserHistoryRecordHandler(request.data, request))
 
 exports.sendEmployerRegistrationOtpHttp = onRequest(publicHttpOptions, async (request, response) => {
   if (request.method !== 'POST') {

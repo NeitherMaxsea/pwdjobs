@@ -26,7 +26,12 @@ const editApplicantStatus = ref('pending')
 const modalError = ref('')
 const isSubmitting = ref(false)
 const actionNotice = ref(null)
+const isApprovalProcessing = ref(false)
+const approvedApplicantName = ref('')
 const deletingApplicantIds = ref([])
+const selectMode = ref(false)
+const selectedApplicantIds = ref([])
+const isBulkDeletingApplicants = ref(false)
 const applicantEditForm = ref({
   first_name: '',
   last_name: '',
@@ -40,6 +45,7 @@ const imagePreview = ref({
 })
 const draggedApplicantId = ref('')
 const draggedOverApplicantId = ref('')
+const draggedOverApplicantPosition = ref('after')
 const previewApplicantOrderIds = ref([])
 const isDeleteDropZoneActive = ref(false)
 const isSavingApplicantOrder = ref(false)
@@ -116,6 +122,22 @@ const reorderApplicantRows = (rows, sourceApplicantId, targetApplicantId) => {
   return nextRows
 }
 
+const reorderApplicantRowsByPlacement = (rows, sourceApplicantId, targetApplicantId, placement = 'after') => {
+  const nextRows = [...rows]
+  const sourceIndex = nextRows.findIndex((record) => applicantRecordId(record) === sourceApplicantId)
+  const targetIndex = nextRows.findIndex((record) => applicantRecordId(record) === targetApplicantId)
+
+  if (sourceIndex < 0 || targetIndex < 0 || sourceApplicantId === targetApplicantId) {
+    return nextRows
+  }
+
+  const [movedApplicant] = nextRows.splice(sourceIndex, 1)
+  const nextTargetIndex = nextRows.findIndex((record) => applicantRecordId(record) === targetApplicantId)
+  const insertIndex = placement === 'before' ? nextTargetIndex : nextTargetIndex + 1
+  nextRows.splice(Math.max(0, insertIndex), 0, movedApplicant)
+  return nextRows
+}
+
 const sortApplicantRows = (rows) =>
   [...rows].sort((left, right) => {
     const leftOrder = Number(left?.sort_order)
@@ -180,6 +202,37 @@ const filteredApplicants = computed(() => {
     })
 })
 
+const allFilteredApplicantIds = computed(() =>
+  filteredApplicants.value
+    .map((record) => applicantRecordId(record))
+    .filter(Boolean),
+)
+
+const allApplicantsSelected = computed(() =>
+  allFilteredApplicantIds.value.length > 0
+  && allFilteredApplicantIds.value.every((id) => selectedApplicantIds.value.includes(id)),
+)
+
+const toggleSelectMode = () => {
+  selectMode.value = !selectMode.value
+  if (!selectMode.value) {
+    selectedApplicantIds.value = []
+  }
+}
+
+const toggleApplicantSelection = (applicant) => {
+  const applicantId = applicantRecordId(applicant)
+  if (!applicantId) return
+
+  selectedApplicantIds.value = selectedApplicantIds.value.includes(applicantId)
+    ? selectedApplicantIds.value.filter((id) => id !== applicantId)
+    : [...selectedApplicantIds.value, applicantId]
+}
+
+const toggleSelectAllApplicants = () => {
+  selectedApplicantIds.value = allApplicantsSelected.value ? [] : [...allFilteredApplicantIds.value]
+}
+
 const clearFreshApplicantTimer = () => {
   if (typeof window === 'undefined' || !freshApplicantTimer) return
   window.clearTimeout(freshApplicantTimer)
@@ -226,6 +279,10 @@ watch(
   { immediate: true },
 )
 
+watch(allFilteredApplicantIds, (nextIds) => {
+  selectedApplicantIds.value = selectedApplicantIds.value.filter((id) => nextIds.includes(id))
+})
+
 onBeforeUnmount(() => {
   clearFreshApplicantTimer()
   clearActionNoticeTimer()
@@ -233,7 +290,9 @@ onBeforeUnmount(() => {
 
 const applicantModalTitle = computed(() => {
   if (activeModal.value === 'view') return 'Applicant Details'
-  if (activeModal.value === 'edit') return 'Edit Applicant'
+  if (activeModal.value === 'approve') return 'Approve Applicant'
+  if (activeModal.value === 'approve-success') return 'Applicant Approved'
+  if (activeModal.value === 'edit') return 'Rename Applicant'
   if (activeModal.value === 'disable') return 'Disable Applicant'
   if (activeModal.value === 'delete') return 'Delete Applicant'
   return 'Applicant'
@@ -247,8 +306,16 @@ const applicantModalSubtitle = computed(() => {
     return `Review the account information for ${applicantDisplayName(applicant)}.`
   }
 
+  if (activeModal.value === 'approve') {
+    return `You are about to approve ${applicantDisplayName(applicant)} as a new PWD applicant.`
+  }
+
+  if (activeModal.value === 'approve-success') {
+    return `${approvedApplicantName.value || applicantDisplayName(applicant)} can now continue after admin approval.`
+  }
+
   if (activeModal.value === 'edit') {
-    return `Update the profile details for ${applicantDisplayName(applicant)}.`
+    return `Rename or update the saved applicant details for ${applicantDisplayName(applicant)}.`
   }
 
   if (activeModal.value === 'disable') {
@@ -261,6 +328,8 @@ const applicantModalSubtitle = computed(() => {
 
   return ''
 })
+
+const applicantModalShowHeaderClose = computed(() => activeModal.value !== 'delete' && activeModal.value !== 'disable')
 
 const applicantDetailRows = computed(() => {
   const applicant = selectedApplicant.value
@@ -320,6 +389,7 @@ const actionNoticeTitle = computed(() =>
 const resetApplicantModal = () => {
   activeModal.value = ''
   selectedApplicant.value = null
+  approvedApplicantName.value = ''
   editApplicantStatus.value = 'pending'
   modalError.value = ''
   applicantEditForm.value = {
@@ -356,6 +426,7 @@ const handleApplicantDragStart = (event, applicant) => {
   isDraggingApplicant.value = true
   draggedApplicantId.value = applicantId
   draggedOverApplicantId.value = applicantId
+  draggedOverApplicantPosition.value = 'after'
   previewApplicantOrderIds.value = allApplicantsOrdered.value.map((record) => applicantRecordId(record))
   if (event.dataTransfer) {
     event.dataTransfer.effectAllowed = 'move'
@@ -367,8 +438,17 @@ const handleApplicantDragEnd = () => {
   isDraggingApplicant.value = false
   draggedApplicantId.value = ''
   draggedOverApplicantId.value = ''
+  draggedOverApplicantPosition.value = 'after'
   previewApplicantOrderIds.value = []
   isDeleteDropZoneActive.value = false
+}
+
+const resolveApplicantDropPosition = (event) => {
+  const targetRow = event.currentTarget
+  if (!(targetRow instanceof HTMLElement)) return 'after'
+  const rect = targetRow.getBoundingClientRect()
+  const pointerY = Number(event.clientY) || rect.top
+  return pointerY < rect.top + (rect.height / 2) ? 'before' : 'after'
 }
 
 const handleApplicantRowDragEnter = (event, applicant) => {
@@ -378,21 +458,38 @@ const handleApplicantRowDragEnter = (event, applicant) => {
   if (!applicantId || applicantId === draggedApplicantId.value) return
 
   event.preventDefault()
-  if (draggedOverApplicantId.value === applicantId) return
+  const nextPosition = resolveApplicantDropPosition(event)
+  if (draggedOverApplicantId.value === applicantId && draggedOverApplicantPosition.value === nextPosition) return
 
   draggedOverApplicantId.value = applicantId
+  draggedOverApplicantPosition.value = nextPosition
   isDeleteDropZoneActive.value = false
-  previewApplicantOrderIds.value = reorderApplicantRows(
+  previewApplicantOrderIds.value = reorderApplicantRowsByPlacement(
     allApplicantsPreviewOrdered.value,
     draggedApplicantId.value,
     applicantId,
+    nextPosition,
   ).map((record) => applicantRecordId(record))
 }
 
-const handleApplicantRowDragOver = (event) => {
+const handleApplicantRowDragOver = (event, applicant) => {
   if (!draggedApplicantId.value || isSavingApplicantOrder.value) return
 
   event.preventDefault()
+  const applicantId = applicantRecordId(applicant)
+  if (applicantId && applicantId !== draggedApplicantId.value) {
+    const nextPosition = resolveApplicantDropPosition(event)
+    if (draggedOverApplicantId.value !== applicantId || draggedOverApplicantPosition.value !== nextPosition) {
+      draggedOverApplicantId.value = applicantId
+      draggedOverApplicantPosition.value = nextPosition
+      previewApplicantOrderIds.value = reorderApplicantRowsByPlacement(
+        allApplicantsPreviewOrdered.value,
+        draggedApplicantId.value,
+        applicantId,
+        nextPosition,
+      ).map((record) => applicantRecordId(record))
+    }
+  }
 
   if (event.dataTransfer) {
     event.dataTransfer.dropEffect = 'move'
@@ -404,9 +501,11 @@ const handleApplicantRowDrop = async (event, applicant) => {
 
   const targetApplicantId = applicantRecordId(applicant)
   const sourceApplicantId = draggedApplicantId.value || event.dataTransfer?.getData('text/plain') || ''
+  const targetPlacement = draggedOverApplicantPosition.value
 
   draggedApplicantId.value = ''
   draggedOverApplicantId.value = ''
+  draggedOverApplicantPosition.value = 'after'
   isDeleteDropZoneActive.value = false
 
   if (
@@ -424,7 +523,7 @@ const handleApplicantRowDrop = async (event, applicant) => {
   )
   const nextApplicants = previewApplicantOrderIds.value.length
     ? previewApplicantOrderIds.value.map((id) => orderedMap.get(id)).filter(Boolean)
-    : reorderApplicantRows(allApplicantsOrdered.value, sourceApplicantId, targetApplicantId)
+    : reorderApplicantRowsByPlacement(allApplicantsOrdered.value, sourceApplicantId, targetApplicantId, targetPlacement)
   const movedApplicant = nextApplicants.find((record) => applicantRecordId(record) === sourceApplicantId)
 
   if (!movedApplicant) {
@@ -467,6 +566,7 @@ const handleDeleteDropZoneDrop = (event) => {
   isDraggingApplicant.value = false
   draggedApplicantId.value = ''
   draggedOverApplicantId.value = ''
+  draggedOverApplicantPosition.value = 'after'
   previewApplicantOrderIds.value = []
 
   if (!applicant) return
@@ -479,6 +579,7 @@ const closeApplicantModal = () => {
 }
 
 const openApplicantModal = (type, applicant) => {
+  if (selectMode.value) return
   activeModal.value = type
   selectedApplicant.value = applicant
   editApplicantStatus.value = normalizeStatusValue(applicant?.approval_status) || 'pending'
@@ -517,17 +618,26 @@ const handleApplicantStatusUpdate = async (status, successMessage) => {
   const currentApplicantName = applicantDisplayName(selectedApplicant.value)
   isSubmitting.value = true
   modalError.value = ''
+  if (status === 'approved') {
+    isApprovalProcessing.value = true
+  }
 
   try {
     await updateApplicantApprovalStatus(
       selectedApplicant.value.id,
       buildApplicantStatusPayload(status),
     )
-    resetApplicantModal()
+    if (status === 'approved') {
+      approvedApplicantName.value = currentApplicantName
+      activeModal.value = 'approve-success'
+    } else {
+      resetApplicantModal()
+    }
     setActionNotice('success', `${currentApplicantName} ${successMessage}`)
   } catch (error) {
     modalError.value = String(error?.message || 'Unable to update this applicant right now.')
   } finally {
+    isApprovalProcessing.value = false
     isSubmitting.value = false
   }
 }
@@ -541,12 +651,12 @@ const handleApplicantReject = async () => {
 }
 
 const handleApplicantQuickApprove = async (applicant) => {
-  selectedApplicant.value = applicant
-  activeModal.value = ''
-  await handleApplicantApprove()
+  if (selectMode.value) return
+  openApplicantModal('approve', applicant)
 }
 
 const handleApplicantQuickReject = async (applicant) => {
+  if (selectMode.value) return
   selectedApplicant.value = applicant
   activeModal.value = ''
   await handleApplicantReject()
@@ -619,45 +729,65 @@ const handleApplicantDelete = async () => {
     isSubmitting.value = false
   }
 }
+
+const handleBulkApplicantDelete = async () => {
+  const applicantIds = [...new Set(selectedApplicantIds.value.filter(Boolean))]
+  if (!applicantIds.length) {
+    setActionNotice('error', 'Select at least one applicant to delete.')
+    return
+  }
+
+  isBulkDeletingApplicants.value = true
+
+  try {
+    for (const applicantId of applicantIds) {
+      await deleteApplicantAccountRecord(applicantId)
+    }
+
+    deletingApplicantIds.value = [...new Set([...deletingApplicantIds.value, ...applicantIds])]
+    selectedApplicantIds.value = []
+    selectMode.value = false
+    setActionNotice('success', `${applicantIds.length} applicant${applicantIds.length === 1 ? '' : 's'} were deleted.`)
+  } catch (error) {
+    setActionNotice('error', String(error?.message || 'Unable to delete the selected applicants right now.'))
+  } finally {
+    isBulkDeletingApplicants.value = false
+  }
+}
 </script>
 
 <template>
   <section class="dashboard-applicant-list" :class="{ 'is-dragging': isDraggingApplicant }">
     <article class="applicant-list-toolbar-card">
       <div class="applicant-list-toolbar">
-        <label class="applicant-list-filter applicant-list-filter--search">
-          <span>Search</span>
-          <input
-            v-model.trim="applicantSearch"
-            type="text"
-            placeholder="Applicant name, email, contact, or disability..."
-          />
-        </label>
-
-        <label class="applicant-list-filter applicant-list-filter--status">
-          <span>Status</span>
-          <select v-model="applicantStatusFilter">
-            <option value="all">All</option>
-            <option value="pending">Pending</option>
-            <option value="approved">Approved</option>
-            <option value="rejected">Rejected</option>
-            <option value="banned">Banned</option>
-          </select>
-        </label>
-
         <div class="applicant-list-toolbar__actions">
-          <button type="button" class="applicant-list-toolbar__filter-btn">Filter</button>
-          <button type="button" class="applicant-list-toolbar__ghost-btn">Archived Applicants</button>
-          <div
+          <button type="button" class="applicant-list-toolbar__ghost-btn" @click="toggleSelectMode">
+            <i class="bi bi-check2-square" aria-hidden="true" />
+            {{ selectMode ? 'Cancel Selection' : 'Select Applicants' }}
+          </button>
+          <button
+            v-if="selectMode"
+            type="button"
             class="applicant-list-delete-dropzone"
-            :class="{ 'is-active': isDeleteDropZoneActive }"
+            :class="{
+              'is-active': isDeleteDropZoneActive,
+              'is-disabled': isBulkDeletingApplicants || !selectedApplicantIds.length,
+            }"
+            :disabled="isBulkDeletingApplicants || !selectedApplicantIds.length"
             @dragover="handleDeleteDropZoneDragOver"
             @dragleave="handleDeleteDropZoneDragLeave"
             @drop="handleDeleteDropZoneDrop"
+            @click="handleBulkApplicantDelete"
           >
             <i class="bi bi-trash3" aria-hidden="true" />
-            <span>{{ isDeleteDropZoneActive ? 'Drop to Delete' : 'Delete' }}</span>
-          </div>
+            <span>
+              {{
+                isBulkDeletingApplicants
+                  ? 'Deleting...'
+                  : (isDeleteDropZoneActive ? 'Drop to Delete' : `Delete Selected${selectedApplicantIds.length ? ` (${selectedApplicantIds.length})` : ''}`)
+              }}
+            </span>
+          </button>
         </div>
       </div>
 
@@ -687,6 +817,14 @@ const handleApplicantDelete = async () => {
       <table class="applicant-list-table">
         <thead>
           <tr>
+            <th v-if="selectMode" class="applicant-list-table__select-head">
+              <input
+                type="checkbox"
+                :checked="allApplicantsSelected"
+                :aria-label="allApplicantsSelected ? 'Deselect all applicants' : 'Select all applicants'"
+                @change="toggleSelectAllApplicants"
+              >
+            </th>
             <th>#</th>
             <th>Applicant</th>
             <th>Contact</th>
@@ -704,16 +842,26 @@ const handleApplicantDelete = async () => {
             :class="{
               'is-fresh': isFreshApplicant(applicant),
               'is-drop-target': draggedOverApplicantId === applicantRecordId(applicant) && draggedApplicantId !== applicantRecordId(applicant),
+              'is-drop-target-top': draggedOverApplicantId === applicantRecordId(applicant) && draggedOverApplicantPosition === 'before' && draggedApplicantId !== applicantRecordId(applicant),
+              'is-drop-target-bottom': draggedOverApplicantId === applicantRecordId(applicant) && draggedOverApplicantPosition === 'after' && draggedApplicantId !== applicantRecordId(applicant),
               'is-dragging-source': draggedApplicantId === applicantRecordId(applicant),
             }"
-            :draggable="!isSavingApplicantOrder"
-            @click="openApplicantModal('view', applicant)"
+            :draggable="!isSavingApplicantOrder && !selectMode"
+            @click="selectMode ? null : openApplicantModal('view', applicant)"
             @dragstart="handleApplicantDragStart($event, applicant)"
             @dragenter="handleApplicantRowDragEnter($event, applicant)"
-            @dragover="handleApplicantRowDragOver($event)"
+            @dragover="handleApplicantRowDragOver($event, applicant)"
             @drop="handleApplicantRowDrop($event, applicant)"
             @dragend="handleApplicantDragEnd"
           >
+            <td v-if="selectMode" class="applicant-list-table__select-cell" @click.stop>
+              <input
+                type="checkbox"
+                :checked="selectedApplicantIds.includes(applicantRecordId(applicant))"
+                aria-label="Select applicant"
+                @change="toggleApplicantSelection(applicant)"
+              >
+            </td>
             <td>{{ index + 1 }}</td>
             <td>
               <div class="applicant-list-table__name">
@@ -740,6 +888,7 @@ const handleApplicantDelete = async () => {
                   class="applicant-list-action-btn"
                   title="View"
                   aria-label="View"
+                  :disabled="selectMode"
                   @click.stop="openApplicantModal('view', applicant)"
                 >
                   <i class="bi bi-eye" aria-hidden="true" />
@@ -750,6 +899,7 @@ const handleApplicantDelete = async () => {
                   class="applicant-list-action-btn applicant-list-action-btn--approve"
                   title="Approve"
                   aria-label="Approve"
+                  :disabled="selectMode"
                   @click.stop="handleApplicantQuickApprove(applicant)"
                 >
                   <i class="bi bi-check2-circle" aria-hidden="true" />
@@ -760,9 +910,21 @@ const handleApplicantDelete = async () => {
                   class="applicant-list-action-btn applicant-list-action-btn--reject"
                   title="Reject"
                   aria-label="Reject"
+                  :disabled="selectMode"
                   @click.stop="handleApplicantQuickReject(applicant)"
                 >
                   <i class="bi bi-x-circle" aria-hidden="true" />
+                </button>
+                <button
+                  v-if="isApplicantPending(applicant)"
+                  type="button"
+                  class="applicant-list-action-btn applicant-list-action-btn--danger"
+                  title="Delete"
+                  aria-label="Delete"
+                  :disabled="selectMode"
+                  @click.stop="openApplicantModal('delete', applicant)"
+                >
+                  <i class="bi bi-trash" aria-hidden="true" />
                 </button>
                 <button
                   v-if="isApplicantApproved(applicant)"
@@ -770,6 +932,7 @@ const handleApplicantDelete = async () => {
                   class="applicant-list-action-btn"
                   title="Edit"
                   aria-label="Edit"
+                  :disabled="selectMode"
                   @click.stop="openApplicantModal('edit', applicant)"
                 >
                   <i class="bi bi-pencil-square" aria-hidden="true" />
@@ -780,6 +943,7 @@ const handleApplicantDelete = async () => {
                   class="applicant-list-action-btn"
                   title="Disable"
                   aria-label="Disable"
+                  :disabled="selectMode"
                   @click.stop="openApplicantModal('disable', applicant)"
                 >
                   <i class="bi bi-slash-circle" aria-hidden="true" />
@@ -790,6 +954,7 @@ const handleApplicantDelete = async () => {
                   class="applicant-list-action-btn applicant-list-action-btn--danger"
                   title="Delete"
                   aria-label="Delete"
+                  :disabled="selectMode"
                   @click.stop="openApplicantModal('delete', applicant)"
                 >
                   <i class="bi bi-trash" aria-hidden="true" />
@@ -798,7 +963,7 @@ const handleApplicantDelete = async () => {
             </td>
           </tr>
           <tr v-if="!filteredApplicants.length">
-            <td colspan="8">
+            <td :colspan="selectMode ? 9 : 8">
               <div class="applicant-list-empty">No applicant records found.</div>
             </td>
           </tr>
@@ -810,7 +975,8 @@ const handleApplicantDelete = async () => {
       :open="Boolean(activeModal && selectedApplicant)"
       :title="applicantModalTitle"
       :subtitle="applicantModalSubtitle"
-      :max-width="activeModal === 'view' ? '72rem' : '34rem'"
+      :show-close-button="applicantModalShowHeaderClose"
+      :max-width="activeModal === 'view' ? '72rem' : activeModal === 'delete' || activeModal === 'disable' ? '30rem' : '34rem'"
       @close="closeApplicantModal"
     >
       <div v-if="activeModal === 'view'" class="applicant-modal__details">
@@ -872,6 +1038,30 @@ const handleApplicantDelete = async () => {
         </section>
       </div>
 
+      <div v-else-if="activeModal === 'approve'" class="applicant-modal__panel applicant-modal__panel--approve">
+        <div class="applicant-modal__approve-icon" aria-hidden="true">
+          <i class="bi bi-patch-check-fill" />
+        </div>
+        <p class="applicant-modal__copy">
+          Are you sure you want to approve {{ applicantDisplayName(selectedApplicant) }} as a new PWD applicant?
+        </p>
+        <p class="applicant-modal__warning">
+          Once approved, this applicant can proceed with the account review flow.
+        </p>
+      </div>
+
+      <div v-else-if="activeModal === 'approve-success'" class="applicant-modal__panel applicant-modal__panel--success">
+        <div class="applicant-modal__approve-icon applicant-modal__approve-icon--success" aria-hidden="true">
+          <i class="bi bi-check-circle-fill" />
+        </div>
+        <p class="applicant-modal__copy">
+          {{ approvedApplicantName || applicantDisplayName(selectedApplicant) }} was approved successfully.
+        </p>
+        <p class="applicant-modal__warning">
+          The new PWD applicant is now marked as approved.
+        </p>
+      </div>
+
       <div v-else-if="activeModal === 'edit'" class="applicant-modal__form">
         <label class="applicant-modal__field">
           <span>First Name</span>
@@ -895,21 +1085,27 @@ const handleApplicantDelete = async () => {
         </label>
       </div>
 
-      <div v-else-if="activeModal === 'disable'" class="applicant-modal__panel">
+      <div v-else-if="activeModal === 'disable'" class="applicant-modal__panel applicant-modal__panel--danger">
+        <div class="applicant-modal__danger-icon" aria-hidden="true">
+          <i class="bi bi-slash-circle" />
+        </div>
         <p class="applicant-modal__copy">
           Are you sure you want to disable {{ applicantDisplayName(selectedApplicant) }}?
         </p>
         <p class="applicant-modal__warning">
-          This sets the account status to banned.
+          This will set the account status to banned.
         </p>
       </div>
 
-      <div v-else-if="activeModal === 'delete'" class="applicant-modal__panel">
+      <div v-else-if="activeModal === 'delete'" class="applicant-modal__panel applicant-modal__panel--danger">
+        <div class="applicant-modal__danger-icon applicant-modal__danger-icon--delete" aria-hidden="true">
+          <i class="bi bi-trash3" />
+        </div>
         <p class="applicant-modal__copy">
-          Are you sure you want to delete {{ applicantDisplayName(selectedApplicant) }}?
+          Delete <strong>{{ applicantDisplayName(selectedApplicant) }}</strong> permanently?
         </p>
         <p class="applicant-modal__warning">
-          This permanently removes the account and cannot be undone.
+          This action cannot be undone and will remove the applicant account from the platform.
         </p>
       </div>
 
@@ -919,6 +1115,7 @@ const handleApplicantDelete = async () => {
 
       <template v-if="activeModal !== 'view'" #actions>
         <button
+          v-if="activeModal !== 'approve-success'"
           type="button"
           class="applicant-modal__button applicant-modal__button--ghost"
           :disabled="isSubmitting"
@@ -928,13 +1125,32 @@ const handleApplicantDelete = async () => {
         </button>
 
         <button
+          v-if="activeModal === 'approve'"
+          type="button"
+          class="applicant-modal__button applicant-modal__button--primary"
+          :disabled="isSubmitting"
+          @click="handleApplicantApprove"
+        >
+          <span v-if="isSubmitting" class="applicant-modal__button-spinner" aria-hidden="true" />
+          {{ isSubmitting ? 'Approving...' : 'Yes, Approve Applicant' }}
+        </button>
+        <button
+          v-else-if="activeModal === 'approve-success'"
+          type="button"
+          class="applicant-modal__button applicant-modal__button--primary"
+          :disabled="isSubmitting"
+          @click="closeApplicantModal"
+        >
+          Done
+        </button>
+        <button
           v-if="activeModal === 'edit'"
           type="button"
           class="applicant-modal__button applicant-modal__button--primary"
           :disabled="isSubmitting"
           @click="handleApplicantSaveEdit"
         >
-          {{ isSubmitting ? 'Saving...' : 'Save Changes' }}
+          {{ isSubmitting ? 'Saving...' : 'Save Rename' }}
         </button>
         <button
           v-else-if="activeModal === 'disable'"
@@ -958,6 +1174,28 @@ const handleApplicantDelete = async () => {
         </button>
       </template>
     </AdminSimpleModal>
+
+    <Teleport to="body">
+      <Transition name="applicant-approval-waterfall">
+        <div v-if="isApprovalProcessing" class="applicant-approval-overlay" role="status" aria-live="polite">
+          <div class="applicant-approval-overlay__waterfall" aria-hidden="true">
+            <span />
+            <span />
+            <span />
+            <span />
+            <span />
+            <span />
+          </div>
+          <div class="applicant-approval-overlay__card">
+            <div class="applicant-approval-overlay__spinner" aria-hidden="true">
+              <i class="bi bi-hourglass-split" />
+            </div>
+            <strong>Approving new PWD applicant...</strong>
+            <p>Please wait while we update the account status.</p>
+          </div>
+        </div>
+      </Transition>
+    </Teleport>
 
     <Teleport to="body">
       <Transition name="applicant-image-viewer">
@@ -991,14 +1229,6 @@ const handleApplicantDelete = async () => {
   display: grid;
   grid-template-columns: 1fr;
   gap: 0.95rem;
-}
-
-.applicant-list-toolbar-card {
-  padding: 0.95rem;
-  border: 1px solid rgba(140, 187, 156, 0.18);
-  border-radius: 0.8rem;
-  background: #fff;
-  box-shadow: none;
 }
 
 .applicant-list-toolbar {
@@ -1045,50 +1275,84 @@ const handleApplicantDelete = async () => {
 }
 
 .applicant-list-toolbar__filter-btn,
-.applicant-list-toolbar__ghost-btn {
-  min-height: 2.65rem;
-  border-radius: 0.55rem;
-  padding: 0 0.95rem;
+.applicant-list-toolbar__ghost-btn,
+.applicant-list-toolbar__primary-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  min-height: 2.45rem;
+  border-radius: 0.82rem;
+  padding: 0.55rem 1rem;
   font: inherit;
-  font-size: 0.84rem;
-  font-weight: 700;
+  font-size: 0.76rem;
+  font-weight: 800;
   cursor: pointer;
+  box-shadow: 0 8px 18px rgba(15, 23, 42, 0.08);
+  transition: transform 0.16s ease, box-shadow 0.16s ease, border-color 0.16s ease, background 0.16s ease, color 0.16s ease;
+}
+
+.applicant-list-toolbar__filter-btn i,
+.applicant-list-toolbar__ghost-btn i,
+.applicant-list-toolbar__primary-btn i {
+  font-size: 0.82rem;
 }
 
 .applicant-list-toolbar__filter-btn {
-  border: 0;
-  background: #2c8a62;
-  color: #fff;
-  box-shadow: none;
+  border: 1px solid #cfe6d7;
+  background: linear-gradient(180deg, #ffffff 0%, #eef8f2 100%);
+  color: #1f6f46;
 }
 
 .applicant-list-toolbar__ghost-btn {
-  border: 1px solid rgba(122, 179, 145, 0.18);
-  background: #fff;
-  color: #476857;
+  border: 1px solid #d7dfd9;
+  background: linear-gradient(180deg, #ffffff 0%, #f6f9f7 100%);
+  color: #305141;
+}
+
+.applicant-list-toolbar__primary-btn {
+  border: 1px solid #cfe6d7;
+  background: linear-gradient(180deg, #ffffff 0%, #eef8f2 100%);
+  color: #1f6f46;
+}
+
+.applicant-list-toolbar__filter-btn:hover,
+.applicant-list-toolbar__ghost-btn:hover,
+.applicant-list-toolbar__primary-btn:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 12px 22px rgba(15, 23, 42, 0.12);
 }
 
 .applicant-list-delete-dropzone {
-  min-height: 2.65rem;
-  padding: 0 0.95rem;
-  border: 1px dashed rgba(169, 72, 72, 0.3);
-  border-radius: 0.55rem;
-  background: rgba(255, 246, 246, 0.92);
-  color: #975252;
+  min-height: 2.45rem;
+  padding: 0.55rem 1rem;
+  border: 1px solid rgba(220, 38, 38, 0.18);
+  border-radius: 0.82rem;
+  background: linear-gradient(180deg, #fff8f8 0%, #fff0f0 100%);
+  color: #b42318;
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 0.5rem;
-  font-size: 0.84rem;
-  font-weight: 700;
+  font-size: 0.76rem;
+  font-weight: 800;
   user-select: none;
-  transition: background-color 0.18s ease, border-color 0.18s ease, color 0.18s ease, transform 0.18s ease;
+  cursor: pointer;
+  box-shadow: 0 8px 18px rgba(15, 23, 42, 0.08);
+  transition: transform 0.16s ease, box-shadow 0.16s ease, border-color 0.16s ease, background 0.16s ease, color 0.16s ease;
 }
 
 .applicant-list-delete-dropzone.is-active {
-  border-color: rgba(169, 72, 72, 0.78);
-  background: rgba(255, 234, 234, 0.98);
-  color: #7c2525;
+  border-color: rgba(220, 38, 38, 0.32);
+  background: linear-gradient(180deg, #fff1f1 0%, #ffe4e4 100%);
+  color: #991b1b;
+  box-shadow: 0 12px 22px rgba(15, 23, 42, 0.12);
   transform: translateY(-1px);
+}
+
+.applicant-list-delete-dropzone.is-disabled {
+  opacity: 0.7;
+  cursor: wait;
 }
 
 
@@ -1221,6 +1485,60 @@ const handleApplicantDelete = async () => {
   background: #f7fbf8;
 }
 
+.applicant-list-table__select-head,
+.applicant-list-table__select-cell {
+  width: 2.8rem;
+}
+
+.applicant-list-table__select-head input,
+.applicant-list-table__select-cell input {
+  width: 1rem;
+  height: 1rem;
+  margin: 0;
+  appearance: none;
+  -webkit-appearance: none;
+  border: 1.5px solid rgba(117, 148, 130, 0.7);
+  border-radius: 0.32rem;
+  background: #ffffff;
+  display: inline-grid;
+  place-content: center;
+  cursor: pointer;
+  transition:
+    border-color 0.18s ease,
+    background-color 0.18s ease,
+    box-shadow 0.18s ease,
+    transform 0.18s ease;
+}
+
+.applicant-list-table__select-head input::before,
+.applicant-list-table__select-cell input::before {
+  content: "";
+  width: 0.5rem;
+  height: 0.5rem;
+  clip-path: polygon(14% 44%, 0 59%, 39% 100%, 100% 21%, 84% 7%, 38% 67%);
+  transform: scale(0);
+  transform-origin: center;
+  transition: transform 0.16s ease;
+  background: #ffffff;
+}
+
+.applicant-list-table__select-head input:hover,
+.applicant-list-table__select-cell input:hover {
+  border-color: #2c8a62;
+  box-shadow: 0 0 0 4px rgba(44, 138, 98, 0.1);
+}
+
+.applicant-list-table__select-head input:checked,
+.applicant-list-table__select-cell input:checked {
+  border-color: #2c8a62;
+  background: linear-gradient(135deg, #2c8a62 0%, #39a071 100%);
+}
+
+.applicant-list-table__select-head input:checked::before,
+.applicant-list-table__select-cell input:checked::before {
+  transform: scale(1);
+}
+
 .applicant-list-table tbody tr {
   cursor: pointer;
   transition: transform 0.2s ease, filter 0.2s ease;
@@ -1261,8 +1579,16 @@ const handleApplicantDelete = async () => {
 
 .applicant-list-table tbody tr.is-drop-target td {
   background: rgba(228, 246, 236, 0.95);
-  border-top-color: rgba(44, 138, 98, 0.35);
-  border-bottom: 1px solid rgba(44, 138, 98, 0.35);
+}
+
+.applicant-list-table tbody tr.is-drop-target-top td {
+  border-top-color: rgba(44, 138, 98, 0.68);
+  box-shadow: inset 0 3px 0 rgba(44, 138, 98, 0.72);
+}
+
+.applicant-list-table tbody tr.is-drop-target-bottom td {
+  border-bottom-color: rgba(44, 138, 98, 0.68);
+  box-shadow: inset 0 -3px 0 rgba(44, 138, 98, 0.72);
 }
 
 .applicant-list-table tbody tr.is-dragging-source td {
@@ -1318,12 +1644,14 @@ const handleApplicantDelete = async () => {
   flex: 0 0 2.3rem;
   width: 2.3rem;
   height: 2.3rem;
-  border-radius: 0.6rem;
-  background: linear-gradient(135deg, #2c8a62, #77bd97);
+  border-radius: 0.7rem;
+  border: 1px solid rgba(44, 138, 98, 0.18);
+  background: linear-gradient(135deg, #2c8a62, #8fd0ad);
   color: #fff;
   font-size: 0.8rem;
   font-weight: 800;
   letter-spacing: 0.04em;
+  box-shadow: 0 8px 18px rgba(44, 138, 98, 0.16);
 }
 
 .applicant-list-table__identity {
@@ -1348,40 +1676,37 @@ const handleApplicantDelete = async () => {
 .applicant-status-pill {
   display: inline-flex;
   align-items: center;
-  justify-content: flex-start;
+  justify-content: center;
   min-width: 6.25rem;
-  padding: 0.42rem 0.72rem 0.4rem;
-  border: 1px solid transparent;
-  border-left-width: 0.28rem;
-  border-radius: 0;
-  font-size: 0.68rem;
-  font-weight: 800;
-  letter-spacing: 0.08em;
+  padding: 0.38rem 0.72rem;
+  border: 1px solid rgba(249, 115, 22, 0.12);
+  border-radius: 999px;
+  font-size: 0.74rem;
+  font-weight: 700;
   line-height: 1;
-  text-transform: uppercase;
-  background: #f6f1e6;
+  text-transform: capitalize;
+  background: rgba(249, 115, 22, 0.08);
+  color: #d97706;
 }
 
 .applicant-status-pill.is-pending {
-  background: #fbf5e8;
-  border-color: rgba(192, 136, 34, 0.16);
-  border-left-color: #c08822;
-  color: #9f6813;
+  background: rgba(240, 154, 74, 0.14);
+  border-color: rgba(240, 154, 74, 0.2);
+  color: #be7b39;
 }
 
 .applicant-status-pill.is-approved {
-  background: #eef8f1;
-  border-color: rgba(30, 125, 78, 0.14);
-  border-left-color: #1e7d4e;
-  color: #17633d;
+  border-color: #cfe6d7;
+  background: linear-gradient(180deg, #ffffff 0%, #eef8f2 100%);
+  color: #1f6f46;
+  box-shadow: 0 8px 18px rgba(15, 23, 42, 0.05);
 }
 
 .applicant-status-pill.is-rejected,
 .applicant-status-pill.is-banned {
-  background: #fbefef;
-  border-color: rgba(171, 70, 70, 0.14);
-  border-left-color: #ab4646;
-  color: #913838;
+  background: rgba(223, 115, 134, 0.12);
+  border-color: rgba(223, 115, 134, 0.18);
+  color: #bf5f72;
 }
 
 .applicant-list-empty {
@@ -1421,6 +1746,13 @@ const handleApplicantDelete = async () => {
   transform: none;
   background: rgba(235, 247, 240, 0.98);
   color: #2d684d;
+}
+
+.applicant-list-action-btn:disabled {
+  opacity: 0.46;
+  cursor: not-allowed;
+  pointer-events: none;
+  transform: none;
 }
 
 .applicant-list-action-btn--approve:hover {
@@ -1468,7 +1800,9 @@ const handleApplicantDelete = async () => {
   place-items: center;
   width: 3.6rem;
   height: 3.6rem;
-  background: linear-gradient(135deg, #2c8a62, #77bd97);
+  border-radius: 1rem;
+  border: 1px solid rgba(44, 138, 98, 0.16);
+  background: linear-gradient(135deg, #2c8a62, #8fd0ad);
   color: #fff;
   font-size: 1rem;
   font-weight: 800;
@@ -1731,6 +2065,59 @@ const handleApplicantDelete = async () => {
   gap: 0.85rem;
 }
 
+.applicant-modal__panel--danger {
+  justify-items: center;
+  text-align: center;
+  padding: 0.35rem 0 0.15rem;
+}
+
+.applicant-modal__panel--approve,
+.applicant-modal__panel--success {
+  justify-items: center;
+  text-align: center;
+  padding: 0.35rem 0 0.15rem;
+}
+
+.applicant-modal__approve-icon {
+  width: 4.25rem;
+  height: 4.25rem;
+  border-radius: 1.25rem;
+  display: grid;
+  place-items: center;
+  background: linear-gradient(135deg, rgba(44, 138, 98, 0.14), rgba(119, 189, 151, 0.3));
+  color: #237550;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.8);
+}
+
+.applicant-modal__approve-icon i {
+  font-size: 2rem;
+}
+
+.applicant-modal__approve-icon--success {
+  background: linear-gradient(135deg, rgba(38, 132, 84, 0.18), rgba(114, 219, 162, 0.35));
+  color: #1e7d4e;
+}
+
+.applicant-modal__danger-icon {
+  width: 4rem;
+  height: 4rem;
+  border-radius: 1.2rem;
+  display: grid;
+  place-items: center;
+  background: linear-gradient(135deg, rgba(165, 106, 17, 0.12), rgba(244, 196, 48, 0.22));
+  color: #9a640f;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.85);
+}
+
+.applicant-modal__danger-icon--delete {
+  background: linear-gradient(135deg, rgba(165, 69, 69, 0.16), rgba(245, 153, 153, 0.26));
+  color: #a54545;
+}
+
+.applicant-modal__danger-icon i {
+  font-size: 1.75rem;
+}
+
 .applicant-modal__field {
   display: grid;
   gap: 0.4rem;
@@ -1754,8 +2141,13 @@ const handleApplicantDelete = async () => {
   line-height: 1.55;
 }
 
+.applicant-modal__copy strong {
+  color: #264333;
+}
+
 .applicant-modal__warning {
   color: #8f5656;
+  max-width: 24rem;
 }
 
 .applicant-modal__error {
@@ -1823,6 +2215,121 @@ const handleApplicantDelete = async () => {
   }
 }
 
+.applicant-approval-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  background: rgba(10, 28, 19, 0.48);
+  backdrop-filter: blur(10px);
+}
+
+.applicant-approval-overlay__waterfall {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+}
+
+.applicant-approval-overlay__waterfall span {
+  background: linear-gradient(180deg, rgba(70, 187, 125, 0.04), rgba(70, 187, 125, 0.28), rgba(255, 255, 255, 0.05));
+  transform: translateY(-100%);
+  animation: applicant-waterfall 1.3s ease-in-out infinite;
+}
+
+.applicant-approval-overlay__waterfall span:nth-child(2) {
+  animation-delay: 0.12s;
+}
+
+.applicant-approval-overlay__waterfall span:nth-child(3) {
+  animation-delay: 0.24s;
+}
+
+.applicant-approval-overlay__waterfall span:nth-child(4) {
+  animation-delay: 0.36s;
+}
+
+.applicant-approval-overlay__waterfall span:nth-child(5) {
+  animation-delay: 0.48s;
+}
+
+.applicant-approval-overlay__waterfall span:nth-child(6) {
+  animation-delay: 0.6s;
+}
+
+.applicant-approval-overlay__card {
+  position: relative;
+  z-index: 1;
+  min-width: min(28rem, calc(100vw - 2rem));
+  padding: 1.5rem 1.6rem;
+  border-radius: 1.4rem;
+  border: 1px solid rgba(201, 236, 215, 0.55);
+  background: rgba(251, 255, 253, 0.94);
+  box-shadow:
+    0 28px 80px rgba(5, 34, 19, 0.22),
+    inset 0 1px 0 rgba(255, 255, 255, 0.82);
+  display: grid;
+  justify-items: center;
+  gap: 0.55rem;
+  text-align: center;
+}
+
+.applicant-approval-overlay__card strong {
+  color: #1e382a;
+  font-size: 1.08rem;
+  font-weight: 800;
+}
+
+.applicant-approval-overlay__card p {
+  margin: 0;
+  color: #5a7567;
+  font-size: 0.88rem;
+}
+
+.applicant-approval-overlay__spinner {
+  width: 4rem;
+  height: 4rem;
+  border-radius: 999px;
+  display: grid;
+  place-items: center;
+  color: #237550;
+  background: radial-gradient(circle at 30% 30%, rgba(255, 255, 255, 0.96), rgba(165, 229, 191, 0.34));
+  box-shadow: 0 16px 32px rgba(44, 138, 98, 0.16);
+}
+
+.applicant-approval-overlay__spinner i {
+  font-size: 1.4rem;
+  animation: applicant-button-spin 0.95s linear infinite;
+}
+
+@keyframes applicant-waterfall {
+  0% {
+    transform: translateY(-100%);
+    opacity: 0.12;
+  }
+
+  45% {
+    opacity: 0.45;
+  }
+
+  100% {
+    transform: translateY(100%);
+    opacity: 0.08;
+  }
+}
+
+.applicant-approval-waterfall-enter-active,
+.applicant-approval-waterfall-leave-active {
+  transition: opacity 0.28s ease;
+}
+
+.applicant-approval-waterfall-enter-from,
+.applicant-approval-waterfall-leave-to {
+  opacity: 0;
+}
+
 @media (max-width: 900px) {
   .applicant-list-toolbar {
     grid-template-columns: 1fr;
@@ -1867,6 +2374,57 @@ const handleApplicantDelete = async () => {
   .applicant-modal__detail-list,
   .applicant-modal__verification-grid {
     grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 768px) {
+  .applicant-list-toolbar-card {
+    padding: 0.92rem;
+  }
+
+  .applicant-list-toolbar__actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .applicant-list-notice {
+    width: min(calc(100vw - 1.5rem), 32rem);
+  }
+
+  .applicant-modal {
+    width: min(100%, calc(100vw - 1.4rem));
+  }
+}
+
+@media (max-width: 640px) {
+  .applicant-list-toolbar-card {
+    padding: 0.85rem;
+  }
+
+  .applicant-list-toolbar {
+    gap: 0.68rem;
+  }
+
+  .applicant-list-toolbar__actions {
+    display: grid;
+    grid-template-columns: 1fr;
+  }
+
+  .applicant-list-toolbar__filter-btn,
+  .applicant-list-toolbar__ghost-btn,
+  .applicant-list-toolbar__primary-btn {
+    width: 100%;
+    min-height: 2.55rem;
+  }
+
+  .applicant-list-notice {
+    width: calc(100vw - 1.4rem);
+    left: 0.7rem;
+    bottom: 0.7rem;
+  }
+
+  .applicant-modal {
+    width: min(100%, calc(100vw - 1rem));
   }
 }
 </style>

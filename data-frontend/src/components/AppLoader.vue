@@ -10,11 +10,28 @@ const props = defineProps({
     type: Boolean,
     default: true,
   },
+  viewportPinned: {
+    type: Boolean,
+    default: false,
+  },
+  contentPinned: {
+    type: Boolean,
+    default: false,
+  },
 })
 </script>
 
 <template>
-  <div class="app-loader" :class="{ 'app-loader--embedded': !props.fullscreen }" aria-live="polite" aria-label="Application loading">
+  <div
+    class="app-loader"
+    :class="{
+      'app-loader--embedded': !props.fullscreen,
+      'app-loader--viewport-pinned': props.viewportPinned,
+      'app-loader--content-pinned': props.contentPinned,
+    }"
+    aria-live="polite"
+    aria-label="Application loading"
+  >
     <div class="app-loader__glow app-loader__glow--left" />
     <div class="app-loader__glow app-loader__glow--right" />
 
@@ -60,6 +77,28 @@ const props = defineProps({
   z-index: 30;
   border-radius: 0;
   inset: 0;
+}
+
+.app-loader--viewport-pinned {
+  position: fixed;
+  inset: 0;
+}
+
+.app-loader--content-pinned {
+  position: fixed;
+  top: 0;
+  left: 258px;
+  width: calc(100vw - 258px);
+  height: 100vh;
+  min-height: 100vh;
+  z-index: 70;
+}
+
+@media (max-width: 900px) {
+  .app-loader--content-pinned {
+    left: 0;
+    width: 100vw;
+  }
 }
 
 .app-loader__glow {

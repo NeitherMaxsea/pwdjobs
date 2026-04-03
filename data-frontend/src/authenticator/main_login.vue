@@ -1,6 +1,7 @@
 <script setup>
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import AppLoader from '@/components/AppLoader.vue'
 import heroBackdrop from '@/assets/better02.jpg'
 import logoPwd from '@/assets/logo-pwd.png'
 import mathLogo from '@/assets/math.png'
@@ -34,6 +35,25 @@ const employerAccountLabel = computed(() =>
   organizationType.value === 'business' ? 'Business Account' : 'Company Account',
 )
 const employerAccountLabelLower = computed(() => employerAccountLabel.value.toLowerCase())
+
+const normalizeEmailInput = (value) =>
+  String(value || '')
+    .replace(/\s+/g, '')
+    .toLowerCase()
+
+const isValidEmail = (value) => {
+  const normalized = normalizeEmailInput(value)
+  if (!normalized || normalized.length > 254) return false
+  if (!/^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(normalized)) return false
+
+  const [localPart = '', domainPart = ''] = normalized.split('@')
+  if (!localPart || !domainPart) return false
+  if (localPart.startsWith('.') || localPart.endsWith('.') || localPart.includes('..')) return false
+  if (domainPart.startsWith('-') || domainPart.endsWith('-') || domainPart.includes('..')) return false
+  if (domainPart.split('.').some((label) => !label || label.startsWith('-') || label.endsWith('-'))) return false
+
+  return true
+}
 
 const loginNotice = computed(() => {
   if (route.query.pendingReview === '1') {
@@ -88,13 +108,15 @@ const getToastTitle = (text, kind = 'error') => {
   if (normalizedText.includes('approvalstatus') && normalizedText.includes('banned')) return 'Account banned'
   if (normalizedText.includes('too many incorrect password attempts')) return 'Too many attempts'
   if (normalizedText.includes('no account was found')) return 'Email not found'
+  if (normalizedText.includes('email not found')) return 'Email not found'
   if (normalizedText.includes('incorrect password')) return 'Wrong password'
   if (normalizedText.includes('invalid email or password')) return 'Login failed'
   if (normalizedText.includes('invalid credentials')) return 'Login failed'
   if (normalizedText.includes('credentials do not match')) return 'Login failed'
   if (normalizedText.includes('email field is required')) return 'Email required'
   if (normalizedText.includes('password field is required')) return 'Password required'
-  if (normalizedText.includes('firebase')) return 'Firebase issue'
+  if (normalizedText.includes('browser could not start the session')) return 'Login failed'
+  if (normalizedText.includes('could not keep the session')) return 'Login failed'
   if (normalizedText.includes('unable to sign in')) return 'Login failed'
 
   return 'Error'
@@ -139,6 +161,7 @@ const setFieldErrorsFromMessage = (message) => {
 
   if (
     normalizedMessage.includes('no account was found') ||
+    normalizedMessage.includes('email not found') ||
     normalizedMessage.includes('valid email address') ||
     normalizedMessage.includes('email field is required') ||
     normalizedMessage.includes('invalid email or password')
@@ -167,7 +190,9 @@ const setFieldErrorsFromMessage = (message) => {
     hasFieldErrors = true
   }
 
-  showForgotPassword.value = hasFieldErrors && !normalizedMessage.includes('no account was found')
+  showForgotPassword.value = hasFieldErrors
+    && !normalizedMessage.includes('no account was found')
+    && !normalizedMessage.includes('email not found')
 
   return {
     hasFieldErrors,
@@ -182,6 +207,8 @@ const submitLogin = async () => {
 
   if (!email.value.trim()) {
     fieldErrors.value.email = 'The email field is required.'
+  } else if (!isValidEmail(email.value)) {
+    fieldErrors.value.email = 'Please enter a valid email address.'
   }
 
   if (!password.value.trim()) {
@@ -197,7 +224,7 @@ const submitLogin = async () => {
 
   try {
     const data = await signInAccount({
-      email: email.value.trim().toLowerCase(),
+      email: normalizeEmailInput(email.value),
       password: password.value,
     })
 
@@ -236,7 +263,7 @@ const submitLogin = async () => {
     notify('Login successful. Redirecting...', 'success')
     router.push('/')
   } catch (error) {
-    const message = error instanceof Error ? error.message : 'Unable to sign in with Firebase right now.'
+    const message = error instanceof Error ? error.message : 'Unable to sign in right now. Please try again.'
     const { message: resolvedMessage } = setFieldErrorsFromMessage(message)
     notify(
       resolvedMessage || fieldErrors.value.email || fieldErrors.value.password || 'Login failed. Please check your account.',
@@ -319,9 +346,7 @@ watch(rememberMe, (value) => {
 
     <main class="login-shell">
       <transition name="login-route-overlay">
-        <div v-if="isRouteLoading" class="login-route-overlay" aria-hidden="true">
-          <div class="login-route-overlay__spinner" />
-        </div>
+        <AppLoader v-if="isRouteLoading" :progress="78" :fullscreen="false" />
       </transition>
 
       <section class="login-showcase">

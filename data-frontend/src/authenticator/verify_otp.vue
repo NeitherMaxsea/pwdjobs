@@ -39,9 +39,7 @@ const accountLabel = computed(() =>
   isEmployerRole.value
     ? organizationType.value === 'business'
       ? 'Business Account'
-      : organizationType.value === 'company'
-        ? 'Company Account'
-        : 'Employer Account'
+      : 'Employer Account'
     : 'Applicant Account',
 )
 const registrationLabelLower = computed(() => accountLabel.value.toLowerCase())
@@ -270,7 +268,7 @@ onMounted(async () => {
   if (
     !email.value
     || !['applicant', 'employer'].includes(role.value)
-    || (isEmployerRole.value && organizationType.value !== 'business' && organizationType.value !== 'company')
+    || (isEmployerRole.value && organizationType.value !== 'business')
   ) {
     notify('The OTP verification page is missing registration details. Please register again.', 'error')
     await goToEntryPage()

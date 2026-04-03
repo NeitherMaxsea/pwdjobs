@@ -198,6 +198,15 @@ service cloud.firestore {
       allow create, delete: if false;
     }
 
+    match /activity_logs/{logId} {
+      allow get, list: if isAdmin();
+      allow create: if signedIn()
+        && request.resource.data.actor.uid == request.auth.uid
+        && request.resource.data.action is string
+        && request.resource.data.created_at is string;
+      allow update, delete: if false;
+    }
+
     match /jobs/{jobId} {
       allow get, list: if true;
       allow create: if isAdmin()
@@ -209,6 +218,11 @@ service cloud.firestore {
           && request.resource.data.created_by == request.auth.uid
         );
       allow update, delete: if isAdmin() || canManageWorkspaceJob(resource.data);
+    }
+
+    match /subscription_details/{planId} {
+      allow get, list: if signedIn();
+      allow create, update, delete: if isAdmin();
     }
 
     match /employer_registration/{email} {
